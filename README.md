@@ -12,6 +12,29 @@ DFRefactor is written entirely in DataFlex and is distributed under the MIT lice
 
 ![DFRefactor FlexTron](Bitmaps/DFRefactorFlexTron.png)
 
+## Why use DFRefactor when you can ask an AI?
+
+A fair question, and I use AI a lot myself - it has been a big part of building DFRefactor. But for
+modernizing a whole workspace, the two do different jobs:
+
+- **Same result every time.** A DFRefactor function changes the same code the same way, in every file,
+  on every run. An AI rewrite can differ from file to file.
+- **Tested.** Every function has unit tests - for the legacy code it must change, and for the look-alikes
+  in comments, strings and modern code it must leave alone. More than 3,000 tests in all.
+- **Scale.** It goes through hundreds of thousands of lines in minutes, and links each compiler error from
+  the version you are moving to with the function that fixes it. AI models have seen far less DataFlex
+  than mainstream languages, and the old commands, indicators and 64-bit/Unicode details are just where
+  they tend to guess.
+- **You stay in control.** You approve a plan, every changed file is backed up, and Compare Source and
+  Revert are one click away.
+- **Your code stays on your machine.** Nothing is sent anywhere.
+
+Where AI really shines is in writing new refactoring functions - and in the cases DFRefactor deliberately
+leaves to you, where a human (or an AI) has to make a decision. That is why the repository has an
+[`AGENTS.md`](AGENTS.md) file: it describes the project for AI coding assistants, so whichever one you use
+can help add to DFRefactor (see [Working with an AI coding assistant](#working-with-an-ai-coding-assistant)).
+Every function added that way is one the whole community gets, tested, to use again and again.
+
 ## Online help
 
 The complete manual is online: **https://nilssve.github.io/DfRefactor/**
