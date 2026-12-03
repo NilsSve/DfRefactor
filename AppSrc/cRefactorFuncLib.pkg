@@ -93,6 +93,14 @@ Class cRefactorFuncLib is a cBaseFuncLib
         /* AutoFixWholeFileWouldChange runs a whole-file function on a COPY to see whether it would change anything. A
            function that also writes another file asks this first, and writes nothing while it is True (2026-11-13). */
         Property Boolean  pbWholeFileProbe False
+        /* THE PACKING WINDOWS DECLARES A STRUCT WITH (Win32StructPacking.inc, GitHub issue #90): read once by
+           _Win32StructPacking, the catalogue names and each one's "pack64|pack86|size64|size86". */
+        Property String[] pasWin32PackNames
+        Property String[] pasWin32PackValues
+        Property Boolean  pbWin32PackLoaded False
+        /* True while _Win32HarvestedRowLayout proves a row against the projection, whose offsets are C's default
+           alignment: a row nested in it is then laid out at that alignment too, not at Windows' packing. */
+        Property Boolean  pbWin32LayoutNatural False
         // FT marquee/status pump target, bridged in by cModAnalyzer.AddNeededIndicatorCompanions ONLY
         // around the plan-build indicator scan (reset to 0 after); 0 = no UI yield -> bare Desktop pump.
         Property Handle phoUIYieldTarget 0
@@ -13147,7 +13155,8 @@ Class cRefactorFuncLib is a cBaseFuncLib
        unless _WIN64 is defined - a 32-bit PRINTDLG is 66 bytes, a SHFILEOPSTRUCT 30 - which is how DataFlex
        lays any struct out, so a 32-bit program needs no gap in them at all. A 64-bit program aligns them
        normally, so a 64-bit catalogue cannot show this; it is known by name. sSdkName is the catalogue's own
-       (OPENFILENAMEW): the A/W tail, an EX and an _NT4 are matched by prefix. PURE. */
+       (OPENFILENAMEW): the A/W tail, an EX and an _NT4 are matched by prefix. PURE.
+       Since 2026-12-03 the fallback of _Win32StructPacking, for a name Win32StructPacking.inc does not hold. */
     Function _Win32Pack1OnX86 String sSdkName Returns Boolean
         String[] asFamily
         String sKey
@@ -13185,6 +13194,66 @@ Class cRefactorFuncLib is a cBaseFuncLib
                 Function_Return True
         Loop
         Function_Return False
+    End_Function
+
+    /* Win32StructPacking.inc's entries, "NAME|pack64|pack86|size64|size86" - see that file. */
+    Function _Win32StructPackingRows Returns String[]
+        String[] asPacking
+
+        #Include Win32StructPacking.inc
+
+        Function_Return asPacking
+    End_Function
+
+    /* THE PACKING WINDOWS LAYS A STRUCT OUT WITH, for one target (GitHub issue #90, Frank Cheng 2026-11-30): 1, 2 or 4
+       for a struct the SDK wraps in #pragma pack, 0 for C's default alignment. NMTVKEYDOWN sits in pshpack1.h in
+       CommCtrl.h, so Windows makes it 30 bytes in a 64-bit program and 18 in a 32-bit one; at the default alignment the
+       catalogue row made it 32 and 20, and every member after the gap was read 2 bytes off.
+
+       From Win32StructPacking.inc, measured with the C compiler - read once. A name it does not hold is 0 in a 64-bit
+       program and, in a 32-bit one, 1 for the commdlg.h / shellapi.h families (_Win32Pack1OnX86), else 0. sSdkName is
+       the catalogue's own name.
+
+       -1: the catalogue row is NOT Windows' declaration, and no packing repairs it - a C union written as a struct
+       (WINHTTP_HEADER_NAME), members typed wider than Windows' (JOYCALIBRATE). _Win32HarvestedRowLayout refuses it. */
+    Function _Win32StructPacking String sSdkName Boolean bWin64 Returns Integer
+        String[] asNames asValues asRows asPart
+        String sKey
+        Integer i iLast iAt iBar
+        Boolean bPack1
+
+        If (pbWin32PackLoaded(Self) = False) Begin
+            Get _Win32StructPackingRows to asRows
+            Move (SizeOfArray(asRows) - 1) to iLast
+            For i from 0 to iLast
+                Move (Pos("|", asRows[i])) to iBar
+                Move (Left(asRows[i], (iBar - 1))) to asNames[i]
+                Move (Right(asRows[i], (Length(asRows[i]) - iBar))) to asValues[i]
+            Loop
+            Set pasWin32PackNames  to asNames
+            Set pasWin32PackValues to asValues
+            Set pbWin32PackLoaded  to True
+        End
+        Move (Uppercase(Trim(sSdkName))) to sKey
+        If (sKey <> "") Begin
+            Get pasWin32PackNames to asNames
+            Move (SearchArray(sKey, asNames)) to iAt
+            If (iAt >= 0) Begin
+                Get pasWin32PackValues to asValues
+                Move (StrSplitToArray(asValues[iAt], "|")) to asPart
+                If (SizeOfArray(asPart) >= 2) Begin
+                    If (bWin64 = True) ;
+                        Function_Return (Integer(asPart[0]))
+                    Function_Return (Integer(asPart[1]))
+                End
+            End
+        End
+        If (bWin64 = False) Begin
+            Get _Win32Pack1OnX86 sSdkName to bPack1
+            If (bPack1 = True) ;
+                Function_Return 1
+        End
+        Function_Return 0
     End_Function
 
     /* WINDOWS DECLARES OTHER MEMBERS FOR A 32-BIT PROGRAM. TBBUTTON pads with bReserved[6] on 64-bit and
@@ -13395,8 +13464,9 @@ Class cRefactorFuncLib is a cBaseFuncLib
     /* A HARVESTED ROW LAID OUT FOR BOTH TARGETS - PROVEN FIRST. The projection is win32metadata's 64-bit
        layout, so this rule earns the right to answer for a 32-bit program by reproducing that one: its
        fillers left out, the real members laid out as Windows does must land where the row's own fillers put
-       them, at the same size. Then the same members are laid out for a 32-bit program - byte-packed for
-       commdlg.h and shellapi.h.
+       them, at the same size. Then the same members are laid out the way Windows does for each target - with the
+       packing the SDK declares (_Win32StructPacking, issue #90): NMTVKEYDOWN byte-packed in both, commdlg.h and
+       shellapi.h byte-packed in a 32-bit program only - and a nested row at its own packing.
 
        A small union is laid out as its bytes, aligned 1: on 64-bit the proof catches a gap it needed in front,
        and on 32-bit it is exact when the struct is byte-packed there, or when the union lands on a multiple
@@ -13417,12 +13487,18 @@ Class cRefactorFuncLib is a cBaseFuncLib
         Boolean[] abNone abUnion
         Integer[] aiPk aiPkSize
         String sSA
-        Integer i iLast iPkSize iPkAlign iPack86
-        Boolean bOK bArch bPack1
+        Integer i iLast iPkSize iPkAlign iPack64 iPack86
+        Boolean bOK bArch bWasNatural
 
         Get _Win32DfBodyMembers sBody (&asLines) (&asTypes) (&aiCount) (&asNames) (&abFill) (&abUnion) (&sWhyNot) to bOK
         If (bOK = False) ;
             Function_Return False
+        // A row measured against Windows and found to be another declaration (Win32StructPacking.inc, -1): never laid out.
+        Get _Win32StructPacking sSdkName True to iPack64
+        If (iPack64 < 0) Begin
+            Move "its catalogue row is not Windows' declaration (measured: a union written as a struct, or members wider than Windows' own)" to sWhyNot
+            Function_Return False
+        End
         Get _Win32ArchVariantStruct sSdkName to bArch
         If (bArch = True) Begin
             Move "Windows declares other members for it in a 32-bit program" to sWhyNot
@@ -13432,10 +13508,16 @@ Class cRefactorFuncLib is a cBaseFuncLib
         For i from 0 to iLast
             Move False to abNone[i]
         Loop
-        // The row as DataFlex lays it out: the projection's own 64-bit layout, its fillers included.
+        /* THE PROOF IS AT C'S DEFAULT ALIGNMENT, the projection's: win32metadata's offsets are not Windows' for a packed
+           struct (issue #90). The row as DataFlex lays it out - the projection's own 64-bit layout, its fillers
+           included - against its real members at the default alignment; a row nested in it is laid out that way too
+           (pbWin32LayoutNatural). */
+        Get pbWin32LayoutNatural to bWasNatural
+        Set pbWin32LayoutNatural to True
         Get _Win32LayoutOffsets (&asTypes) (&aiCount) (&abNone) True True 0 iDepth (&aiPk) (&aiPkSize) (&iPkSize) (&iPkAlign) to bOK
         If (bOK = True) ;
             Get _Win32LayoutOffsets (&asTypes) (&aiCount) (&abFill) True False 0 iDepth (&aiOff64) (&aiSize64) (&iSize64) (&iAlign64) to bOK
+        Set pbWin32LayoutNatural to bWasNatural
         If (bOK = False) Begin
             Move "a member type it cannot size" to sWhyNot
             For i from 0 to iLast
@@ -13455,16 +13537,35 @@ Class cRefactorFuncLib is a cBaseFuncLib
                 Function_Return False
             End
         Loop
+        /* THE LAYOUT WINDOWS USES. Proven, the members are laid out again with the packing the SDK declares for each
+           target, and a nested row at ITS packing: a packed struct aligns to its pack, not to its widest member. Not
+           while an outer row is being proven - that proof is at the default alignment. */
+        Move 0 to iPack64
         Move 0 to iPack86
-        Get _Win32Pack1OnX86 sSdkName to bPack1
-        If (bPack1 = True) ;
-            Move 1 to iPack86
+        If (bWasNatural = False) Begin
+            Get _Win32StructPacking sSdkName True  to iPack64
+            Get _Win32StructPacking sSdkName False to iPack86
+            Get _Win32LayoutOffsets (&asTypes) (&aiCount) (&abFill) True False iPack64 iDepth (&aiOff64) (&aiSize64) (&iSize64) (&iAlign64) to bOK
+            If (bOK = False) Begin
+                Move "a member type it cannot size" to sWhyNot
+                Function_Return False
+            End
+            // A union is laid out as bytes, aligned 1; under a pack of 2 or 4 its own alignment is not known here.
+            If (iPack64 > 1) Begin
+                For i from 0 to iLast
+                    If (abUnion[i] = True and Mod(aiOff64[i], iPack64) <> 0) Begin
+                        Move "it holds a union whose alignment under Windows' packing is not known here" to sWhyNot
+                        Function_Return False
+                    End
+                Loop
+            End
+        End
         Get _Win32LayoutOffsets (&asTypes) (&aiCount) (&abFill) False False iPack86 iDepth (&aiOff86) (&aiSize86) (&iSize86) (&iAlign86) to bOK
         If (bOK = False) Begin
             Move "a member type it cannot size for a 32-bit program" to sWhyNot
             Function_Return False
         End
-        If (iPack86 = 0) Begin
+        If (iPack86 <> 1) Begin
             For i from 0 to iLast
                 If (abUnion[i] = True and (Mod(aiOff86[i], 4) <> 0 or iAlign86 < 4)) Begin
                     Move "it holds a union whose alignment in a 32-bit program is not known here" to sWhyNot
@@ -13516,8 +13617,8 @@ Class cRefactorFuncLib is a cBaseFuncLib
         String[] asLines asTypes asNames
         Integer[] aiCount aiOff64 aiSize64 aiOff86 aiSize86
         Boolean[] abFill
-        String sNl sHead sStruct sOut sWhy
-        Integer i iLast iNl iSize64 iAlign64 iSize86 iAlign86 iEnd64 iEnd86 iPad64 iPad86 iFill
+        String sNl sHead sStruct sOut sWhy sPackNote s64 s86
+        Integer i iLast iNl iSize64 iAlign64 iSize86 iAlign86 iEnd64 iEnd86 iPad64 iPad86 iFill iPack64 iPack86
         Boolean bOK
 
         Move (Character(10)) to sNl
@@ -13527,6 +13628,24 @@ Class cRefactorFuncLib is a cBaseFuncLib
         Move (Trim(Replaces((Character(13)), Left(sBody, (iNl - 1)), ""))) to sHead
         Move (Trim(Right(sHead, (Length(sHead) - 7)))) to sStruct
         Get _Win32HarvestedRowLayout sSdkName sBody 0 (&asLines) (&asTypes) (&aiCount) (&asNames) (&abFill) (&aiOff64) (&aiSize64) (&iSize64) (&iAlign64) (&aiOff86) (&aiSize86) (&iSize86) (&iAlign86) (&sWhy) to bOK
+        Get _Win32StructPacking sSdkName True  to iPack64
+        Get _Win32StructPacking sSdkName False to iPack86
+        /* PACKED BY WINDOWS AND NOT LAID OUT, or NOT WINDOWS' DECLARATION AT ALL (issue #90): the row's 64-bit layout
+           is not Windows', so a 64-bit compile stops at it too - a wrong layout compiles clean and moves every member. */
+        If (bOK = False and iPack64 > 0) Begin
+            Move (sHead + sNl + "    // win32metadata via Win32_DataFlex_Projection (MIT) - NOT Windows' layout: Windows packs it, #pragma pack " + String(iPack64)) to sOut
+            Move (sOut + sNl + (Character(35)) + "ERROR DFERR_PROGRAM " + '"' + sStruct + ": Windows packs it to " + String(iPack64) + " bytes and its layout cannot be computed here - " + sWhy + '"') to sOut
+            Move (sOut + sNl + Right(sBody, (Length(sBody) - iNl))) to sOut
+            Move (sStruct + " is packed by Windows (#pragma pack " + String(iPack64) + ") and its layout cannot be computed here (" + sWhy + "); a compile stops at it with that reason rather than build a wrong layout") to asNotes[SizeOfArray(asNotes)]
+            Function_Return sOut
+        End
+        If (bOK = False and iPack64 < 0) Begin
+            Move (sHead + sNl + "    // win32metadata via Win32_DataFlex_Projection (MIT) - NOT Windows' declaration") to sOut
+            Move (sOut + sNl + (Character(35)) + "ERROR DFERR_PROGRAM " + '"' + sStruct + ": " + sWhy + " - declare it from the Windows SDK by hand" + '"') to sOut
+            Move (sOut + sNl + Right(sBody, (Length(sBody) - iNl))) to sOut
+            Move (sStruct + ": " + sWhy + "; a compile stops at it with that reason - declare it from the Windows SDK by hand") to asNotes[SizeOfArray(asNotes)]
+            Function_Return sOut
+        End
         If (bOK = False) Begin
             Move (sHead + sNl + "    // 64-bit layout - win32metadata via Win32_DataFlex_Projection (MIT)") to sOut
             Move (sOut + sNl + (Character(35)) + "IFNDEF IS$WIN64") to sOut
@@ -13536,7 +13655,20 @@ Class cRefactorFuncLib is a cBaseFuncLib
             Move (sStruct + " takes Windows' 64-bit layout only (" + sWhy + "); a 32-bit compile stops at it with that reason rather than build a wrong layout") to asNotes[SizeOfArray(asNotes)]
             Function_Return sOut
         End
-        Move (sHead + sNl + "    // win32metadata via Win32_DataFlex_Projection (MIT) - its gaps for 32- and 64-bit computed here") to sOut
+        Move "" to sPackNote
+        If (iPack64 > 0 or iPack86 > 0) Begin
+            Move "default" to s64
+            If (iPack64 > 0) ;
+                Move (String(iPack64)) to s64
+            Move "default" to s86
+            If (iPack86 > 0) ;
+                Move (String(iPack86)) to s86
+            If (iPack64 = iPack86) ;
+                Move ("; Windows packs it: #pragma pack " + s64) to sPackNote
+            Else ;
+                Move ("; Windows packs it: #pragma pack " + s64 + " in a 64-bit program, " + s86 + " in a 32-bit one") to sPackNote
+        End
+        Move (sHead + sNl + "    // win32metadata via Win32_DataFlex_Projection (MIT) - its gaps for 32- and 64-bit computed here" + sPackNote) to sOut
         Move 0 to iEnd64
         Move 0 to iEnd86
         Move 0 to iFill
@@ -17744,8 +17876,8 @@ Class cRefactorFuncLib is a cBaseFuncLib
     Function WinAPIStructDataFlexDecl String sName String[] ByRef asNotes Returns String
         String[] asStructs asMembers
         String sBody sOut sMember sType sMName sDfType sNested sArr sSA sSA86 sTail sBare sSdk sNl
-        Integer i iLast iBr iBr2 iSp iPtr iOff64 iOff86 iMax64 iMax86 iA iS iA86 iS86 iBar iFill iPad64 iPad86 iPack86
-        Boolean bInIf bInElse bPack1
+        Integer i iLast iBr iBr2 iSp iPtr iOff64 iOff86 iMax64 iMax86 iA iS iA86 iS86 iBar iFill iPad64 iPad86 iPack64 iPack86
+        Boolean bInIf bInElse
 
         Move (ResizeArray(asNotes, 0)) to asNotes
         Get WinAPIStructBody sName to sBody
@@ -17801,10 +17933,9 @@ Class cRefactorFuncLib is a cBaseFuncLib
         Move 1 to iMax64
         Move 1 to iMax86
         Move 0 to iFill
-        Move 0 to iPack86
-        Get _Win32Pack1OnX86 sSdk to bPack1
-        If (bPack1 = True) ;
-            Move 1 to iPack86
+        // The packing Windows declares it with, per target (_Win32StructPacking, issue #90); 0 = C's default.
+        Get _Win32StructPacking sSdk True  to iPack64
+        Get _Win32StructPacking sSdk False to iPack86
         Move False to bInIf
         Move False to bInElse
         Move (SizeOfArray(asMembers) - 1) to iLast
@@ -17884,6 +18015,8 @@ Class cRefactorFuncLib is a cBaseFuncLib
                     Move (Pos("|", sSA)) to iBar
                     Move (Integer(Left(sSA, (iBar - 1)))) to iS
                     Move (Integer(Right(sSA, (Length(sSA) - iBar)))) to iA
+                    If (iPack64 > 0 and iA > iPack64) ;
+                        Move iPack64 to iA
                     Move (Pos("|", sSA86)) to iBar
                     Move (Integer(Left(sSA86, (iBar - 1)))) to iS86
                     Move (Integer(Right(sSA86, (Length(sSA86) - iBar)))) to iA86
