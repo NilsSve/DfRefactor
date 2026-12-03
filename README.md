@@ -63,6 +63,7 @@ Nothing is changed without your approval: the plan shows every file each functio
 ## Requirements
 
 * **DataFlex 26 (DataFlex Studio 2026)** to compile and run DFRefactor itself.
+* The classic program, `DFRefactor.src`, also builds and runs in **DataFlex 25** — see [DataFlex 25: the classic program](#dataflex-25-the-classic-program).
 * The workspaces you refactor can be much older. DFRefactor officially supports moving code **to** the two most recent major DataFlex releases — currently DataFlex 25 and 26.
 
 An older version of the tool, for DataFlex versions before 2023, is available in the `DFRefactor-for-DF-19-(32bit)` branch. It is no longer maintained, so use it at your own risk.
@@ -94,6 +95,18 @@ The workspace contains these programs:
 `MetaTagCheck.src`, `FunctionHelpGen.src` and `HarvestWin32Projection.src` are developer tools: they check the functions' meta-tags, generate the function pages of the help, and build the Win32 API catalogue.
 
 ![The TestBench program](Bitmaps/DFRefactorTestBench.png)
+
+## DataFlex 25: the classic program
+
+DFRefactor is developed in DataFlex 26, but its classic program, `DFRefactor.src`, also builds and runs in DataFlex 25, with the same refactoring engine. The FlexTron program, `DFRefactorFT.src`, needs DataFlex 26.
+
+1. Clone the repository as described under [Installation](#installation).
+2. In the repository folder, run `powershell -ExecutionPolicy Bypass -File Tools\Setup-DF25.ps1`. DataFlex 25 has no package manager, so the script fetches the libraries itself — at the same versions the DataFlex 26 build uses — into `Libraries25\`, and prepares `Programs25\`. It needs git. Run it again after a pull that moves a library version.
+3. Open **`DFRefactor25.0.sws`** in DataFlex Studio 25. Compile `DUFUpdateProgram.src` first, then `DFRefactor.src`. The programs are built in `Programs25\`; the classic program is `DFRefactorx64.exe`.
+
+The unit tests, `UnitTests.src`, build and pass in DataFlex 25 too, and the TestBench, `TestBench.src`, builds there for writing your own refactoring functions.
+
+> **Note:** Do not open `DFRefactor25.0.sws` in DataFlex Studio 2026. It would convert the file to the DataFlex 26 format, and DataFlex 25 could no longer read it.
 
 ## Adding refactoring functions
 

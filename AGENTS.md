@@ -16,6 +16,17 @@ DFRefactor is an automated code refactoring tool for DataFlex source code, devel
 
 DataFlex **26.0**, x64 (`64BitSuffix=64`, so a program builds as `<Name>64.exe`). The workspace is **`DFRefactorFlexTron.sws`** (JSON format) in the repo root: open it in DataFlex Studio and compile there. Its `libraries` block pins every library by version, and the Studio's package manager (or `df-cli config DFRefactorFlexTron.sws`) installs them; `Programs\Config.ws` is generated from it and stays tracked. Outside the Studio, `df-cli build-file` compiles one program; build into a scratch `--output-dir`, never into `Programs\`.
 
+**DataFlex 25, the classic program only** (2026-12-03, asked for by a user): `DFRefactor25.0.sws` (INI) builds
+`DFRefactor.src`, `DUFUpdateProgram.src`, `UnitTests.src` and `TestBench.src` with DataFlex 25 into `Programs25\` (its own
+`Programs25\Config.ws`, tracked; DF25 and DF26 exes share names). `Tools\Setup-DF25.ps1` clones the libraries at the
+`DFRefactorFlexTron.sws` pins into `Libraries25\` (ignored) and copies the editor DLLs. The FlexTron program does NOT
+run on DF25: RDCFlexTron's hosts are built on DF26's `cBaseLocalControlHost` and the host-level `psCSSClass` (error 98
+at start). So a change to the engine, the function library, `DFRefactor.src` or its views must also compile with
+DataFlex 25 - `"C:\Program Files\DataFlex 25.0\Bin64\DfCompConsole.exe" AppSrc\DFRefactor.src -xDFRefactor25.0.sws`
+(and `UnitTests.src`). Compile a scratch copy or a fresh clone, not the working checkout: DfCompConsole writes the
+same `AppSrc\*.x64.prn` listings as the DF26 build (the Studio then skips its own compile) and bumps `VersionBuild`
+in `DUFUpdateProgram.cfg` (`AutoIncrementBuild=1`). A DF26-only symbol there needs `#IF (!@ > 250)`. Never open `DFRefactor25.0.sws` in the DF26 Studio: it would be rewritten as JSON.
+
 ## Programs (Entry Points)
 
 The workspace's projects, all in `AppSrc/`:
@@ -23,7 +34,7 @@ The workspace's projects, all in `AppSrc/`:
 | Source file | Purpose |
 |---|---|
 | `DFRefactorFT.src` | The main program — the FlexTron (web-control) user interface |
-| `DFRefactor.src` | The classic Windows user interface, same engine |
+| `DFRefactor.src` | The classic Windows user interface, same engine - also builds and runs on DataFlex 25 (`DFRefactor25.0.sws`) |
 | `TestBench.src` | Interactive test bench for developing/testing refactoring functions |
 | `UnitTests.src` | The DFUnit test program |
 | `DUFUpdateProgram.src` | Database updater (DUF), run before the main program when the schema changes |
