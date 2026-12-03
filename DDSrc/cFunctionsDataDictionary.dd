@@ -602,6 +602,100 @@ Class cFunctionsDataDictionary is a DataDictionary
         Loop
     End_Procedure
 
+    // Whether Select All (BulkSelectFunctions) may tick this function. Yes here; a Functions DD object can say
+    // no - the FlexTron Select Functions view's does for a "never pick" function.
+    Function IsSelectableFunction String sName Returns Boolean
+        Function_Return True
+    End_Function
+
+    // Sent once after BulkSelectFunctions changed ticks, when the table and the counters are written: the
+    // place to tell whatever shows them. Nothing here.
+    Procedure OnBulkSelectionChanged
+    End_Procedure
+
+    /* SELECT ALL / NONE / INVERT IN ONE GO (2026-12-03, Nils: Select All "takes a considerable time" - and
+       "this should be done in the DD class").
+
+       The grid class (cRDCDbCJGrid.Set SelectItems) saved the rows one by one through this DD: per row a
+       find, a locked save, and in Backout and in Update a scan of the whole table (AdjustSelected's
+       TotalNoOfFunctions). Measured on a copy of the table, ticking all 144 functions took 0.7 to 1.9 s
+       that way, most of it the counting - before the grid's own work per row. This takes about 0.02 s.
+
+       The rows are this DD's own: every Functions record its constraints let through (Validate_Constraints),
+       which is what its grid shows. eBulkSelectAll ticks the rows IsSelectableFunction allows and unticks the
+       others, eBulkSelectNone unticks them all, eBulkSelectInvert turns each over. Only the rows whose tick
+       changes are written, all in ONE transaction, and only the Selected field, so none of the save rules in
+       Update apply. Then the selection counters are counted once (RecountSelectionCounters),
+       SysFile.bCountSourceLines follows the CountSourceLines tick as AdjustSelected keeps it, the DD's own
+       record is read again, and OnBulkSelectionChanged is sent once. Returns the number of rows changed.
+
+       Nothing is done while the DD holds a change not saved yet - the walk would overwrite it. The grid saves
+       its row before it calls. */
+    Function BulkSelectFunctions Integer eMode Returns Integer
+        Integer iFile iChanged iOld iNew iCountLines
+        Boolean bIn bOk
+        String sName sCountLines
+        RowID riCurrent
+
+        If (Should_Save(Self)) ;
+            Function_Return 0
+        Send Rebuild_Constraints
+        Get Main_File    to iFile
+        Get CurrentRowId to riCurrent
+        Move (Lowercase(CS_CountSourceLines)) to sCountLines
+        Move -1 to iCountLines
+
+        Lock
+            Clear Functions
+            Find ge Functions by Index.1
+            While (Found)
+                Get Validate_Constraints to bIn
+                If (bIn = True) Begin
+                    Move (Trim(Functions.Function_Name)) to sName
+                    Move Functions.Selected to iOld
+                    Move iOld to iNew
+                    Case Begin
+                        Case (eMode = eBulkSelectAll)
+                            Move (If(IsSelectableFunction(Self, sName), 1, 0)) to iNew
+                            Case Break
+                        Case (eMode = eBulkSelectNone)
+                            Move 0 to iNew
+                            Case Break
+                        Case (eMode = eBulkSelectInvert)
+                            Move (If(iOld = 0, 1, 0)) to iNew
+                            Case Break
+                    Case End
+                    If (iNew <> iOld) Begin
+                        Move iNew to Functions.Selected
+                        SaveRecord Functions
+                        Increment iChanged
+                        If (Lowercase(sName) = sCountLines) ;
+                            Move iNew to iCountLines
+                    End
+                End
+                Find gt Functions by Index.1
+            Loop
+        Unlock
+
+        // The buffer holds the last record walked: the DD's own record goes back in, with its new tick.
+        If (IsNullRowId(riCurrent)) ;
+            Clear Functions
+        Else ;
+            Get ReadByRowIdEx iFile riCurrent to bOk
+
+        If (iChanged > 0) Begin
+            Send RecountSelectionCounters
+            If (iCountLines <> -1) Begin
+                Reread SysFile
+                    Move iCountLines to SysFile.bCountSourceLines
+                    SaveRecord SysFile
+                Unlock
+            End
+            Send OnBulkSelectionChanged
+        End
+        Function_Return iChanged
+    End_Function
+
     /* Which of these INI specs name a function this build does not have.
 
        SelectRecordsFromStringArray finds-or-ignores, which is right for selection but means a

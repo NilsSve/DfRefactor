@@ -82,16 +82,28 @@ Object oSelectFunctionsView is a cRDCDbView
         Procedure Request_Clear
         End_Procedure
 
-        // FT: nudge the dashboard's "Selected" tile whenever the selection changes. Every tick AND every
-        // Select All/None/Invert flows through here (the grid does a per-row Request_Save), so this single
-        // chokepoint covers them all. The nudge only arms the dashboard's coalescing timer, so a 65-row
-        // Select All collapses into one tile refresh. No-op unless the FT dashboard view is loaded.
+        // FT: nudge the dashboard's "Selected" tile whenever a row's tick is saved - a mouse tick, the space
+        // bar. Select All / None / Invert write the table in one go and nudge once (OnBulkSelectionChanged
+        // below). The nudge only arms the boards' coalescing timers. No-op unless a board is loaded.
         Procedure Update
             Forward Send Update
             Broadcast Send RequestTileRefresh of (Client_Id(phoMainPanel(ghoApplication)))
             // Also repaint the in-view context-aware Run button (muted <-> lit + count). Coalesced via its
-            // 1ms timer, so a 65-row Select All collapses to ONE WebView2 push instead of 65. Armed by
-            // global handle - the timer is declared below the web action bar it repaints.
+            // 1ms timer, so a burst of saves is ONE WebView2 push. Armed by global handle - the timer is
+            // declared below the web action bar it repaints.
+            If (ghoRunBtnTimer <> 0) ;
+                Send Arm of ghoRunBtnTimer
+        End_Procedure
+
+        // Select All leaves the "never pick" functions unticked (2026-09-23) - asked by BulkSelectFunctions.
+        Function IsSelectableFunction String sName Returns Boolean
+            Function_Return (IsNeverPickFunction(ghoApplication, sName) = False)
+        End_Function
+
+        // Select All / None / Invert (BulkSelectFunctions) tell the boards and the Run button ONCE, as Update
+        // above does for a single tick.
+        Procedure OnBulkSelectionChanged
+            Broadcast Send RequestTileRefresh of (Client_Id(phoMainPanel(ghoApplication)))
             If (ghoRunBtnTimer <> 0) ;
                 Send Arm of ghoRunBtnTimer
         End_Procedure
@@ -356,10 +368,46 @@ Object oSelectFunctionsView is a cRDCDbView
                     Forward Send ToggleCurrentItem
             End_Procedure
 
-            // Select All leaves the "never pick" functions unticked (2026-09-23).
-            Function IsSelectableItem String sDataVal Returns Boolean
-                Function_Return (IsNeverPickFunction(ghoApplication, Trim(sDataVal)) = False)
-            End_Function
+            /* SELECT ALL / NONE / INVERT: THE DD DOES IT (2026-12-03). The class saved the rows one by one
+               through the DD, which took seconds for 144 functions; cFunctionsDataDictionary's
+               BulkSelectFunctions now walks the rows itself, writes the changed ticks in one transaction and
+               counts once. Here only the grid's part: an edit still open on the current row is saved first
+               (the DD's walk would overwrite it), and the rows are loaded again once.
+               Browse mode never gets here: SelectAll / SelectNone / SelectInvert above stop it. */
+            Procedure Set SelectItems Integer iState
+                Integer eMode iChanged iRow
+                Handle hoDataSource
+
+                Case Begin
+                    Case (iState = cx_DbSelect_All)
+                        Move eBulkSelectAll to eMode
+                        Case Break
+                    Case (iState = cx_DbSelect_None)
+                        Move eBulkSelectNone to eMode
+                        Case Break
+                    Case (iState = cx_DbSelect_Invert)
+                        Move eBulkSelectInvert to eMode
+                        Case Break
+                    Case Else
+                        Procedure_Return
+                Case End
+
+                Move False to Err
+                Send Request_Save
+                If (Err) ;
+                    Procedure_Return
+                Get BulkSelectFunctions of oFunctions_DD eMode to iChanged
+                If (iChanged = 0) ;
+                    Procedure_Return
+                // The rows again from the table, around the row the user is on.
+                Get phoDataSource to hoDataSource
+                Get piSelectedRow of hoDataSource to iRow
+                If (iRow < 0) ;
+                    Move 0 to iRow
+                Send SelectRow of hoDataSource iRow True
+                Send RefreshDataFromSelectedRow
+                Send DoSetCheckboxFooterText
+            End_Procedure
 
             /* THE SWITCH, from the column's checkbox and from the row's right-click menu (2026-10-06). The
                list is written, and a function put on it loses its tick: a never-pick function does not run

@@ -235,6 +235,46 @@ Object oSelectFunctions_vw is a cRDCDbView
                 Send ComboFillListForRow of oFunctions_Parameter iNewSelectedRow
             End_Procedure
 
+            /* SELECT ALL / NONE / INVERT: THE DD DOES IT (2026-12-03). The class saved the rows one by one
+               through the DD, which took seconds for 144 functions; cFunctionsDataDictionary's
+               BulkSelectFunctions now walks the rows itself, writes the changed ticks in one transaction and
+               counts once. Here only the grid's part: an edit still open on the current row is saved first
+               (the DD's walk would overwrite it), and the rows are loaded again once. */
+            Procedure Set SelectItems Integer iState
+                Integer eMode iChanged iRow
+                Handle hoDataSource
+
+                Case Begin
+                    Case (iState = cx_DbSelect_All)
+                        Move eBulkSelectAll to eMode
+                        Case Break
+                    Case (iState = cx_DbSelect_None)
+                        Move eBulkSelectNone to eMode
+                        Case Break
+                    Case (iState = cx_DbSelect_Invert)
+                        Move eBulkSelectInvert to eMode
+                        Case Break
+                    Case Else
+                        Procedure_Return
+                Case End
+
+                Move False to Err
+                Send Request_Save
+                If (Err) ;
+                    Procedure_Return
+                Get BulkSelectFunctions of oFunctions_DD eMode to iChanged
+                If (iChanged = 0) ;
+                    Procedure_Return
+                // The rows again from the table, around the row the user is on.
+                Get phoDataSource to hoDataSource
+                Get piSelectedRow of hoDataSource to iRow
+                If (iRow < 0) ;
+                    Move 0 to iRow
+                Send SelectRow of hoDataSource iRow True
+                Send RefreshDataFromSelectedRow
+                Send DoSetCheckboxFooterText
+            End_Procedure
+
             // The Functions.Function_Name column is a cDbCJGridColumnSuggestion
             // That class has a bug were it is possible to enter something in
             // the suggestion form that is not in the list, click outside the
