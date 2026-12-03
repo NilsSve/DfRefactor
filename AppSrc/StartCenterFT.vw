@@ -43,7 +43,7 @@ Use cFTDbLocalWebControlHost.pkg        // hosts the web content in this view
 Use cSysFileDataDictionary.dd
 Use RefactorConstants.h.pkg
 Use FTDashIcons.pkg                     // DashIcon() - the shared glyph set
-Use RDCRunProgram.pkg                    // RDCOpenUrl - the "watch it work" destination
+Use RDCRunProgram.pkg                   // RDCOpenUrl - the "watch it work" destination
 Use FTMarkupBuilders.pkg                // the HTML vocabulary - OpenHtml, IconLabel, the builders
 Use cFTTileMarkup.pkg                   // ghoTileMarkup - the shared tiles + the workspace crumb
 Use cFTBoardActions.pkg                 // ghoBoardActions - Compare / Revert, offered by every board
@@ -1274,7 +1274,13 @@ Object oStartCenter_vw is a cRDCDbView
     End_Procedure
 
     Procedure OnWorkspaceLoaded
+        String sWS
+
         Send RefreshBoard
+        Get psSWSFile of ghoApplication to sWS
+        If (sWS = "") ;
+            Procedure_Return
+        Set Label of (phoMainPanel(ghoApplication)) to (sWS * " - " + psProduct(ghoApplication))
     End_Procedure
 
     // Repaint on entry: the target may have been changed from a board, and the recent list may
