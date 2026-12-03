@@ -52,11 +52,13 @@ Object oSelectFunctionsView is a cRDCDbView
         // piFunctionType; set via the view's SetFnGroupFilter.
         Property Integer piFnGroupFilter eFnGroupAll
 
-        // BROWSE mode (Nils 2026-07-17): True when the view was entered from the dashboard's
-        // Function-library tile - a CATALOG look at the toolbox, so the Run Refactoring button
-        // hides entirely (RunTailHtml). Ticking still works (the selection is global); a run
-        // starts from the Manual flow, whose entries (SetFnGroupFilter's legacy signature)
-        // clear this again.
+        // BROWSE mode (Nils 2026-07-17): True when the view was entered from a Function-library
+        // link (the Start Center's sidebar, the Manual dashboard's toolbox) - a CATALOG look at the
+        // toolbox. READ-ONLY since 2026-12-03 (the view's ApplyBrowseMode): no ticking and no
+        // Select All / None / Invert, and in place of the run a way to the Manual dashboard
+        // (RunTailHtml). A run starts from the Manual flow, whose entries (SetFnGroupFilter's legacy
+        // signature, Select Folders' forward step) clear this again. Set it through the view's
+        // SetBrowseMode, never directly - that keeps the grid and the buttons in step with it.
         Property Boolean pbBrowseMode False
 
         Procedure OnConstrain
@@ -330,6 +332,30 @@ Object oSelectFunctionsView is a cRDCDbView
                     Get Create of hoMenu (RefClass(cNeverPickMenuItem)) to hoItem
             End_Procedure
 
+            /* READ-ONLY IN BROWSE MODE (2026-12-03). ApplyBrowseMode locks the checkbox column, but
+               Select All / None / Invert and the toggle tick rows themselves - from the buttons, the
+               right-click menu, Ctrl+A / N / I and the space bar - so they are stopped here, where all
+               of those routes meet. */
+            Procedure SelectAll
+                If (pbBrowseMode(oFunctions_DD(Self)) = False) ;
+                    Forward Send SelectAll
+            End_Procedure
+
+            Procedure SelectNone
+                If (pbBrowseMode(oFunctions_DD(Self)) = False) ;
+                    Forward Send SelectNone
+            End_Procedure
+
+            Procedure SelectInvert
+                If (pbBrowseMode(oFunctions_DD(Self)) = False) ;
+                    Forward Send SelectInvert
+            End_Procedure
+
+            Procedure ToggleCurrentItem
+                If (pbBrowseMode(oFunctions_DD(Self)) = False) ;
+                    Forward Send ToggleCurrentItem
+            End_Procedure
+
             // Select All leaves the "never pick" functions unticked (2026-09-23).
             Function IsSelectableItem String sDataVal Returns Boolean
                 Function_Return (IsNeverPickFunction(ghoApplication, Trim(sDataVal)) = False)
@@ -439,18 +465,23 @@ Object oSelectFunctionsView is a cRDCDbView
                button: "12 functions selected" told you what a run would do. Group-filtered views
                still count only their own group and say so by name.
 
-               Returns "" - no forward step at all - in browse mode or with nothing selected, the
-               same rule Select Folders uses. That replaces the old muted "select functions to run"
-               chip: a breadcrumb step that cannot be taken should be absent, not greyed. */
+               Returns "" - no forward step at all - with nothing selected, the same rule Select
+               Folders uses. That replaces the old muted "select functions to run" chip: a breadcrumb
+               step that cannot be taken should be absent, not greyed.
+
+               IN BROWSE MODE, THE WAY TO THE MANUAL DASHBOARD (2026-12-03). The list is read-only there,
+               and an empty bar left users looking for a Run button that was not coming. So the bar
+               says the list is read-only and offers the one place a run is chosen - in the neutral
+               button style, since it goes somewhere rather than starting anything. */
             Function RunTailHtml Returns String
                 String  sCount sWord sGroup
                 Integer iSel eGroup
                 Boolean bBrowse
 
-                // BROWSE MODE (the Function-library tile): the view is a CATALOG - no run step.
+                // BROWSE MODE (a Function-library link): the view is a read-only CATALOG - no run step.
                 Get pbBrowseMode of oFunctions_DD to bBrowse
                 If (bBrowse = True) ;
-                    Function_Return ""
+                    Function_Return ((BarButtonHtml("mtbtn sf-run", "manualboard", "", ((DashIcon(CS_GlyphManual)) + (BoldText("Manual dashboard"))), "This list is read-only here. A run starts from the Manual dashboard, where you choose the files or folders and the functions.", True)) + (SpanOpen("dash-crumb-cnt")) + 'Read-only list' + CS_SpanEnd)
                 Get piFnGroupFilter of oFunctions_DD to eGroup
                 If (eGroup <> eFnGroupAll) Begin
                     Get TotalNoSelectedPerGroup of oFunctions_DD eGroup to iSel
@@ -524,6 +555,11 @@ Object oSelectFunctionsView is a cRDCDbView
 
                     If (sId = "startcenter") Begin
                         Send Activate_oStartCenter_vw of (Client_Id(phoMainPanel(ghoApplication)))
+                        Procedure_Return
+                    End
+                    // Browse mode's way to where a run is chosen (RunTailHtml, 2026-12-03).
+                    If (sId = "manualboard") Begin
+                        Send Activate_oManualDashboard_vw of (Client_Id(phoMainPanel(ghoApplication)))
                         Procedure_Return
                     End
                     // The crumb root when it names a BOARD - the surface the user stepped in from.
@@ -754,13 +790,58 @@ Object oSelectFunctionsView is a cRDCDbView
         End_Procedure
     End_Object
 
+    /* BROWSE MODE, SET IN ONE PLACE (2026-12-03). It used to be one property, set by the library links
+       and cleared only by SetFnGroupFilter - so after a look at the library, a later way in that did not
+       say (Select Folders' forward step, the menu) found the list still in its catalog look, with no Run
+       button, and users could not find how to start a run. Now every change comes through here: it
+       records the surface the user came from (piBrowseModeSurface, read by Activate) and makes the
+       grid and the buttons match. */
+    Property Integer piBrowseModeSurface -1   // piLastSurface when browse mode was last set; -1 = never
+
+    // Makes the list match bBrowse: the tick column locked or not, Select All / None / Invert greyed or
+    // not (each with a tooltip that says why), and the bar repainted (RunTailHtml). The grid's own
+    // SelectAll / SelectNone / SelectInvert / ToggleCurrentItem check pbBrowseMode as well.
+    Procedure ApplyBrowseMode Boolean bBrowse
+        Handle hoBar
+        String sTip
+
+        Set pbEditable of (oFunctions_Selected(oFunctionSelection_grd(oDbFunctions_grp(Self)))) to (not(bBrowse))
+        Move "" to sTip
+        If (bBrowse = True) ;
+            Move "This list is read-only here. Open the Manual dashboard to choose functions for a run." to sTip
+        Move (oWebActionBar(oDbFunctions_grp(Self))) to hoBar
+        Send UpdateEnabled of (oSelectAllBtn(hoBar))  (not(bBrowse))
+        Send UpdateToolTip of (oSelectAllBtn(hoBar))  sTip
+        Send UpdateEnabled of (oSelectNoneBtn(hoBar)) (not(bBrowse))
+        Send UpdateToolTip of (oSelectNoneBtn(hoBar)) sTip
+        Send UpdateEnabled of (oInvertBtn(hoBar))     (not(bBrowse))
+        Send UpdateToolTip of (oInvertBtn(hoBar))     sTip
+        If (ghoRunBtnTimer <> 0) ;
+            Send Arm of ghoRunBtnTimer
+    End_Procedure
+
+    Procedure SetBrowseMode Boolean bBrowse
+        Set pbBrowseMode of oFunctions_DD to bBrowse
+        Set piBrowseModeSurface to (piLastSurface(ghoApplication))
+        Send ApplyBrowseMode bBrowse
+    End_Procedure
+
     // Repaint the Run button on view entry: the selection count may reflect a workspace loaded while we
     // were away (or a selection changed outside this view). Deferred + dual-path so it's correct even on a
     // cold WebView2 mount. Mirrors DashboardFT's Activate.
+    /* ...AND BROWSE MODE FOLLOWS THE SURFACE when the way in did not say (2026-12-03). The ways in that
+       do say - the library links, SetFnGroupFilter, SelectSingleFunction, Select Folders' forward step -
+       call SetBrowseMode themselves, before or after this. Any other entry (the menu, the toolbar) since
+       the user moved to another surface gets: run mode from the Manual dashboard, where functions are
+       chosen; the read-only catalog from anywhere else. Unchanged while the user stays on one surface,
+       so it never undoes what a way in has just set. */
     Procedure Activate Returns Integer
-        Integer iRetVal
+        Integer iRetVal iSurface
         Forward Get msg_Activate to iRetVal
         If (iRetVal = 0) Begin
+            Get piLastSurface of ghoApplication to iSurface
+            If (iSurface <> piBrowseModeSurface(Self)) ;
+                Send SetBrowseMode (iSurface <> eBoardManual)
             If (ghoRunBtnTimer <> 0) ;
                 Send Arm of ghoRunBtnTimer
         End
@@ -770,12 +851,12 @@ Object oSelectFunctionsView is a cRDCDbView
     // FT: pre-filter the grid by FnGroup - the dashboard's Manual tile sends eFnGroupAll (no group
     // constraint), the Cleanup tile sends eFnGroupCleanup, right after activating this view. Mirrors the
     // Constrain-by-Type combo: set the DD filter, re-apply constraints, reload the grid.
-    // Full entry point: group filter + BROWSE mode in one call. bBrowse True = the Function-library
-    // tile's catalog look (no Run button); False = a run-flow entry (Run button shows). The legacy
+    // Full entry point: group filter + BROWSE mode in one call. bBrowse True = a Function-library
+    // link's read-only catalog look (no Run button); False = a run-flow entry (Run button shows). The legacy
     // single-param SetFnGroupFilter below maps to False, so every pre-existing caller stays a
     // run-flow entry without touching it.
     Procedure SetFnGroupFilterEx Integer eGroup Boolean bBrowse
-        Set pbBrowseMode    of oFunctions_DD to bBrowse
+        Send SetBrowseMode bBrowse
         Set piFnGroupFilter of oFunctions_DD to eGroup
         Send Rebuild_Constraints of oFunctions_DD
         Send RefreshDataFromDD of oFunctionSelection_grd 0
@@ -797,7 +878,7 @@ Object oSelectFunctionsView is a cRDCDbView
     Procedure SelectSingleFunction String sFnName
         String[] asOne
         Move sFnName to asOne[0]
-        Set pbBrowseMode    of oFunctions_DD to False
+        Send SetBrowseMode False
         Set piFnGroupFilter of oFunctions_DD to eFnGroupAll
         Send Rebuild_Constraints of oFunctions_DD
         Send UnSelectAllRecords of oFunctions_DD

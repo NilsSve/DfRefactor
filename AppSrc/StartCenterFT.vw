@@ -63,15 +63,16 @@ Use FTMessageBox.pkg                    // FTStopBox - no df-cli to convert with
    a page that is present are genuinely different states, and only the filesystem knows which one
    this is - somebody deploying a trimmed Help folder gets an honest "not installed" rather than a
    link that opens nothing. The check is one existence probe per render, which is cheap enough for
-   a builder that must stay light (no folder walks - that is what hung the trail's first build). */
-#IFNDEF CS_SCTourFile
-    Define CS_SCTourFile for "DFRefactorTour.html"
-#ENDIF
+   a builder that must stay light (no folder walks - that is what hung the trail's first build).
+
+   CS_SCTourFile, and CI_SCTourSeconds - how long the page plays, shown on step 1 - are in
+   RefactorConstants.h.pkg (2026-12-03). */
 
 // The board's own deferred work, on oSCDeferTimer's tick. The page clicks have run in oTile_Board's
 // OnHtmlClick, after the web click has returned, since 2026-10-07 - their codes went with them.
 Define CI_SCRefresh         for 10   // repaint the board
-Define CI_SCSelectFolders   for 11   // a load that left NOTHING selected -> Select Folders
+// (11 was CI_SCSelectFolders, the trip to Select Folders after a load - removed 2026-12-03, see
+// OnWorkspaceLoaded.)
 
 Activate_View Activate_oStartCenter_vw for oStartCenter_vw
 Object oStartCenter_vw is a cRDCDbView
@@ -93,10 +94,6 @@ Object oStartCenter_vw is a cRDCDbView
 
     Object oSysFile_DD is a cSysFileDataDictionary
     End_Object
-
-    // The .sws we have already opened the folder picker for. Session-scoped on purpose - see
-    // OnWorkspaceLoaded. "" = none this session.
-    Property String psFolderPromptedWS ""
 
     // Minimal HTML escape. Windows paths cannot hold < > | ", but a folder name may legally
     // contain "&" - and one unescaped ampersand silently truncates the rest of a recent row.
@@ -183,7 +180,8 @@ Object oStartCenter_vw is a cRDCDbView
        for the same lane - which is worse than not having them at all. One function, both callers.
 
          0 = no workspace: both shut
-         1 = workspace, no target: manual only
+         1 = workspace, no target: both live - the guided door asks for the target first
+             (2026-12-03; it used to grey, which pointed first-time users at the Manual door)
          2 = both live                                                                          */
     Function LaneState Returns Integer
         String sWS sComp
@@ -284,13 +282,13 @@ Object oStartCenter_vw is a cRDCDbView
            was designed to remove. */
         Move (LaneState(Self)) to iLane
         If (iLane = 0) Begin
-            Move (((SpanOpenTip("sc-mast-lnk sc-mast-lnk-off", "Open a workspace first. Both dashboards work on the workspace that is open.")) + 'Guided dashboard ') + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd) to sGuided
-            Move (((SpanOpenTip("sc-mast-lnk sc-mast-lnk-off", "Open a workspace first. Both dashboards work on the workspace that is open.")) + 'Manual dashboard ') + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd) to sManual
+            Move (((SpanOpenTip("sc-mast-lnk sc-mast-lnk-off", "Make a workspace copy first (step 3), or open a copy you made before. Both dashboards work on the workspace that is open.")) + 'Guided dashboard ') + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd) to sGuided
+            Move (((SpanOpenTip("sc-mast-lnk sc-mast-lnk-off", "Make a workspace copy first (step 3), or open a copy you made before. Both dashboards work on the workspace that is open.")) + 'Manual dashboard ') + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd) to sManual
         End
         Else Begin
             Move ((ClickableHtml("span", "sc-mast-lnk sc-mast-lnk-m", "manual", "", ('Manual dashboard ' + (DashIcon(CS_GlyphChevron))), "You choose the files or folders and the refactoring functions yourself. The compiler is not used, and the source code is not analyzed first. Not suggested unless you already know exactly what needs to be changed."))) to sManual
             If (iLane = 1) ;
-                Move (((SpanOpenTip("sc-mast-lnk sc-mast-lnk-off", "The guided dashboard compiles the program. Choose the target DataFlex version first.")) + 'Guided dashboard ') + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd) to sGuided
+                Move ((ClickableHtml("span", "sc-mast-lnk sc-mast-lnk-g", "guided", "", ('Guided dashboard ' + (DashIcon(CS_GlyphChevron))), "The recommended choice. It compiles the program, so it asks for the target DataFlex version first."))) to sGuided
             Else ;
                 Move ((ClickableHtml("span", "sc-mast-lnk sc-mast-lnk-g", "guided", "", ('Guided dashboard ' + (DashIcon(CS_GlyphChevron))), "The recommended choice. DFRefactor compiles the program and runs an advanced analysis of the source code to find what needs to be changed, then suggests a plan. You approve the plan before anything runs."))) to sGuided
         End
@@ -298,73 +296,6 @@ Object oStartCenter_vw is a cRDCDbView
                          + (((SpanOpen("sc-mast-logo")) + '<img src="Images/DFRefactorMark.png" alt="">') + CS_SpanEnd) ;
                          + 'DFRefactor' + sName + (CS_DivEnd + (DivOpen("sc-mast-c"))) + sOpen + 'START CENTER' + sClose + (CS_DivEnd + CS_DivEnd) ;
                          + (DivOpen("sc-mast-nav")) + sGuided + sManual + (CS_DivEnd + CS_DivEnd))
-    End_Function
-
-    /* THE TARGET STRIP - full width, above both columns (Nils 2026-08-06).
-       It used to head the sidebar. That was the right PRIORITY and the wrong PLACE: with the
-       wordmark, its own label and block, and two dividers stacked above "Open workspace", the
-       button that has to be pressed first sat 147px below the top of the card it enables - 55% of
-       the way down it - while the main column had only a 34px tab strip above the same row.
-       Measured on the real stylesheet; trimming recovered 88 of those 147 at best, because the
-       block simply could not fit above the button. Moving it out is what makes them line up.
-
-       Full width is also what it IS. The target is global - SysFile.CompilerPath, restored at
-       startup and unchanged by opening a workspace - so it was never a peer of Workspaces and
-       Recent, which are per-session. A strip spanning both columns says "this applies to
-       everything below"; a first item in the left column said "this is the first of three
-       workspace things". And it loses no prominence: the top of the screen outranks the top of a
-       column.
-
-       ONE choice, not two: Set psCompiler calls ResolveTargetDataFlex, which reads the version and
-       the Pkg folder off the compiler path, so "DataFlex 26.0" is the compiler's readout and never
-       a separate setting. The set state wears the boards' own .dash-tile.t-target amber, unchanged
-       - one setting, one look, wherever it appears. */
-    Function TargetStripHtml Returns String
-        String sHtml sVer sComp sCompBase sBits sTgtClass sTgtV sTgtS
-        Integer iPos
-
-        Get psTargetDfVersion of ghoApplication to sVer
-        Get psCompiler        of ghoApplication to sComp
-        Move (RightPos("\", sComp)) to iPos
-        If (iPos > 0) ;
-            Move (Right(sComp, (Length(sComp) - iPos))) to sCompBase
-        Else ;
-            Move sComp to sCompBase
-        Get psCompilerBitness of ghoApplication to sBits
-        If (sBits <> "") ;
-            Move (" (" + sBits + ")") to sBits
-        /* THE TILE HOLDS ONLY THE VERSION; the compiler sits BESIDE it (Nils 2026-08-06).
-
-           The block used to carry version over compiler-path as a two-line stack, which made it as
-           wide as its longest path and left the strip looking like one long bar. Splitting them
-           narrows the tile to the width of the Open workspace button below it - the two prerequisite
-           controls now read as the same kind of thing at the same size - and the compiler text takes
-           the position the "Global..." hint had.
-
-           That hint is GONE, deliberately: it existed to justify a full-width strip back when the
-           strip was the argument being made. The layout now says it without prose - a band across
-           both columns is already "this applies to everything below". */
-        If (sComp = "") Begin
-            // Coral IS correct here, unlike on the old workspace banner: a prerequisite really is
-            // missing, and this is the only place it can be fixed.
-            Move "sc-tgt sc-tgt-wide sc-tgt-warn" to sTgtClass
-            Move "No version chosen" to sTgtV
-            Move "Choose the DataFlex version the code is moving to" to sTgtS
-        End
-        Else Begin
-            Move "sc-tgt sc-tgt-wide" to sTgtClass
-            If (sVer = "") ;
-                Move "DataFlex (version unknown)" to sTgtV
-            Else ;
-                Move ("DataFlex" * sVer) to sTgtV
-            Move (sCompBase + sBits + " " + CS_MidDot + " click to change") to sTgtS
-        End
-        Move (((DivOpen("sc-topbar")) + (DivOpen("sc-topbar-k")) + 'Target DataFlex version') + CS_DivEnd) to sHtml
-        Move (sHtml + (DivOpen("sc-topbar-row"))) to sHtml
-        Move (sHtml + (ClickableHtml("div", (sTgtClass), "target", "", ((SpanOpen("sc-tgt-ico")) + (DashIcon(CS_GlyphSettings)) + (CS_SpanEnd + (SpanOpen("sc-tgt-v"))) + sTgtV + CS_SpanEnd), (CS_SetupTileTip)))) to sHtml
-        Move (sHtml + (SpanOpen("sc-topbar-comp")) + sTgtS + CS_SpanEnd) to sHtml
-        Move (sHtml + (CS_DivEnd + CS_DivEnd)) to sHtml
-        Function_Return sHtml
     End_Function
 
     /* SCOPE - how many source folders the loaded workspace has selected (Nils 2026-08-06).
@@ -428,9 +359,68 @@ Object oStartCenter_vw is a cRDCDbView
         Function_Return (((DivOpen("sc-k sc-k-scope")) + 'Workspace file' + CS_DivEnd) + (ClickableHtml("div", "sc-scope sc-scope-warn", "scconvert", "", ((SpanOpen("sc-scope-ico")) + (DashIcon(CS_GlyphFile)) + (CS_SpanEnd + (SpanOpen("sc-scope-t"))) + 'Older INI format ' + CS_MidDot + ' Convert to JSON' + CS_SpanEnd), "This workspace file is still in the older INI format. DataFlex 26 uses the JSON format, which is also the only format that can hold packages. Click to convert it - df-cli does it, and the libraries keep working.")))
     End_Function
 
+    /* One row of the function-library breakdown: name, count, and a bar whose width is the
+       group's share of the library. The shape of the toolbox reads before any of the words do.
+
+       AND THE ROW IS ITS OWN DOOR (Nils 2026-08-07: "the Dashboard's Function Library links
+       constrains the grid depending on which function group is clicked - the same for the Start
+       Center"). sAction is the id the board's OnClick maps to an FnGroup; blank leaves the row
+       inert, which is what a zero-count group deserves - a filter that lands on an empty grid is
+       a worse answer than no link.
+
+       Why the row and not a separate link: the count IS the link on the boards' stats card, and a
+       figure you can already read is a better target than a word added beside it. */
+
+    // sBarCls names one of the .sc-fg-bar i.fgb-* colours in application.css. It used to be the whole
+    // CSS declaration, passed in as a string and pasted into a style= - the bar's colour is fixed per
+    // group, so it was never a value; only the width is.
+    Function FnRowHtml String sName Integer iCount Integer iTotal String sBarCls String sAction Returns String
+        Integer iPct
+        String sOpen
+        Move 0 to iPct
+        If (iTotal > 0) ;
+            Move ((iCount * 100) / iTotal) to iPct
+        If (sAction = "") ;
+            Move (DivOpen("sc-fg-row")) to sOpen
+        Else ;
+            Move (DivOpenClick("sc-fg-row sc-fg-row-on", sAction, "" ;
+                , ("Show only the " + sName + " functions"))) to sOpen
+        Function_Return (sOpen + (SpanOpen("sc-fg-n")) + sName + (CS_SpanEnd + (SpanOpen("sc-fg-v"))) + String(iCount) + (CS_SpanEnd + (SpanOpen("sc-fg-bar"))) ;
+            + '<i class="' + sBarCls + '" style="--w:' + String(iPct) + '%"></i>' ;
+            + CS_SpanEnd + CS_DivEnd)
+    End_Function
+
+    /* THE FUNCTION LIBRARY, at the foot of the sidebar (2026-12-03). It was the middle card of
+       Getting started, where it read as a step - and its link opened Select Functions, where functions
+       can be ticked and run with no dashboard behind them. It is reference, not a step, so it sits
+       here as a look-up, and the numbered steps have the main column to themselves. Same rows, same
+       ids, and the same CountFnGroup figures the boards' stats card reads. */
+    Function LibrarySideHtml Returns String
+        String sHtml
+        Integer iMod iTidy iU64 iOther iTotal
+
+        Get CountFnGroup of ghoTileMarkup eFnGroupModernization to iMod
+        Get CountFnGroup of ghoTileMarkup eFnGroupCleanup       to iTidy
+        Get CountFnGroup of ghoTileMarkup eFnGroupUnicode64     to iU64
+        Get CountFnGroup of ghoTileMarkup eFnGroupOther         to iOther
+        Move (iMod + iTidy + iU64 + iOther) to iTotal
+        // A gap above it, so it does not read as part of the Recent list (Nils 2026-12-03).
+        Move ((DivOpen("sc-div sc-div-lib")) + CS_DivEnd) to sHtml
+        Move (sHtml + (((DivOpen("sc-k")) + 'Function library') + CS_DivEnd)) to sHtml
+        Move (sHtml + (DivOpen("sc-fg sc-fg-side"))) to sHtml
+        Move (sHtml + (FnRowHtml(Self, "Modernization", iMod,   iTotal, "fgb-mod"  , (If(iMod   > 0, "fnlibmod",   ""))))) to sHtml
+        Move (sHtml + (FnRowHtml(Self, "Tidy Up",       iTidy,  iTotal, "fgb-tidy" , (If(iTidy  > 0, "fnlibtidy",  ""))))) to sHtml
+        Move (sHtml + (FnRowHtml(Self, "x64 + Unicode", iU64,   iTotal, "fgb-u64"  , (If(iU64   > 0, "fnlibu64",   ""))))) to sHtml
+        Move (sHtml + (FnRowHtml(Self, "Other",         iOther, iTotal, "fgb-other", (If(iOther > 0, "fnlibother", ""))))) to sHtml
+        Move (sHtml + CS_DivEnd) to sHtml
+        Move (sHtml + (DivOpen("sc-side-lnk")) + (SpanOpenClick("sc-lnk", CS_IdFnLib, "", "Look up what each refactoring function does.")) ;
+            + 'Browse all ' + String(iTotal) + ' functions ' + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd + CS_DivEnd) to sHtml
+        Function_Return sHtml
+    End_Function
+
     Function SideHtml Returns String
         String[] asRecent
-        String sHtml sPath sName sRows
+        String sHtml sPath sName sRows sTag
         Integer i iCount
 
         Move (DivOpen("sc-side")) to sHtml
@@ -450,12 +440,26 @@ Object oStartCenter_vw is a cRDCDbView
         For i from 0 to (iCount - 1)
             Move asRecent[i] to sPath
             Get WorkspaceShortName of ghoTileMarkup sPath to sName
+            /* COPY OR ORIGINAL, on every row (Nils 2026-12-03). The list is where a workspace is opened
+               without a thought, so it is where the difference has to show: a copy made by DFRefactor
+               (WorkspaceCopyOriginRecord - the record kept beside this list, a registry read) or not.
+               "Original" is the honest word for the rest only as far as DFRefactor knows - a copy
+               made by hand reads as one - so its tooltip says "not a copy made by DFRefactor". Words,
+               not only colours. Inside the name, so a click on the tag loads the row like the name.
+               The COPY tag says what to do with it, and wears the colour that draws the eye (Nils: in
+               amber, ORIGINAL was the one he almost clicked). The original's word is a quiet
+               "(original)" with no frame (Nils: two framed tags on every row looked messy), so the
+               copy is the only badge in the list. */
+            If ((WorkspaceCopyOriginRecord(ghoApplication, sPath)) <> "") ;
+                Move ((SpanOpenTip("sc-rc-tag sc-rc-tag-copy", "A copy made by DFRefactor. Work on this one.")) + 'Copy ' + CS_EmDash + ' work on this' + CS_SpanEnd) to sTag
+            Else ;
+                Move ((SpanOpenTip("sc-rc-tag sc-rc-tag-orig", "Not a copy made by DFRefactor. A refactoring run changes its own source files.")) + '(original)' + CS_SpanEnd) to sTag
             /* The name LOADS it, the "x" REMOVES it, and they are SIBLINGS - the row wrapper
                carries no data-ServerOnClick, so the x resolves to its own id and never falls
                through to the load. Same arrangement the recent chips have always used. */
             Move (sRows + (DivOpen("sc-rc")) ;
                 + (SpanOpenClick("sc-rc-txt", "recent", (String(i)), (ScEscaped(Self, sPath)))) ;
-                + (SpanOpen("sc-rc-name")) + (ScEscaped(Self, sName)) + CS_SpanEnd ;
+                + (SpanOpen("sc-rc-name")) + (ScEscaped(Self, sName)) + sTag + CS_SpanEnd ;
                 + (SpanOpen("sc-rc-path")) + (ScEscaped(Self, sPath)) + CS_SpanEnd ;
                 + CS_SpanEnd ;
                 + (SpanOpenClick("sc-rc-x", "removerecent", (String(i)), "Remove from the recent list")) ;
@@ -464,6 +468,7 @@ Object oStartCenter_vw is a cRDCDbView
         If (iCount = 0) ;
             Move (((DivOpen("sc-rc-empty")) + 'Nothing yet ') + CS_EmDash + (' the workspaces you open appear here.' + CS_DivEnd)) to sRows
         Move (sHtml + (DivOpen("sc-rc-list")) + sRows + CS_DivEnd) to sHtml
+        Move (sHtml + (LibrarySideHtml(Self))) to sHtml
 
         Move (sHtml + CS_DivEnd) to sHtml
         Function_Return sHtml
@@ -488,9 +493,13 @@ Object oStartCenter_vw is a cRDCDbView
        card also loses cursor:pointer via .sc-card-tgt, because a card that looks clickable
        everywhere but only answers in four places is worse than one that never claimed to.
 
+       sFootAlt is a SECOND footer link, already built, beside the first (2026-12-03: the copy step's
+       "Choose a workspace to copy" next to "Open the copy"). Siblings, so each keeps its own click;
+       "" for none. Only with bInnerTargets.
+
        CardHtmlEx is declared FIRST because CardHtml calls it: the function-style call compiles to
        a message lookup, and a message not yet compiled is err 4328. */
-    Function CardHtmlEx String sId String sAccent String sIcon String sTitle String sBody String sExtra String sFoot String sAction Boolean bInnerTargets Returns String
+    Function CardHtmlEx String sId String sAccent String sIcon String sTitle String sBody String sExtra String sFoot String sAction Boolean bInnerTargets String sFootAlt Returns String
         String sHtml
 
         If (sAction = "") ;
@@ -499,7 +508,8 @@ Object oStartCenter_vw is a cRDCDbView
             Move (DivOpen(("sc-card sc-card-tgt sc-card-" + sAccent))) to sHtml
         Else ;
             Move (DivOpenClick(("sc-card sc-card-" + sAccent), sAction, "", "")) to sHtml
-        Move (sHtml + (DivOpen("sc-card-ico")) + sIcon + CS_DivEnd) to sHtml
+        If (sIcon <> "") ;
+            Move (sHtml + (DivOpen("sc-card-ico")) + sIcon + CS_DivEnd) to sHtml
         Move (sHtml + (DivOpen("sc-card-h")) + sTitle + CS_DivEnd) to sHtml
         // A blank body renders NOTHING, not an empty <div>: the paragraph carries margins, so an
         // empty one would keep the space it was supposed to give back.
@@ -517,7 +527,7 @@ Object oStartCenter_vw is a cRDCDbView
                 Move (sHtml + (SpanOpenClick("sc-lnk", sAction, "", ""))) to sHtml
             Else ;
                 Move (sHtml + (SpanOpen("sc-lnk"))) to sHtml
-            Move (sHtml + sFoot + ' ' + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd + CS_DivEnd) to sHtml
+            Move (sHtml + sFoot + ' ' + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd + sFootAlt + CS_DivEnd) to sHtml
         End
         Move (sHtml + CS_DivEnd) to sHtml
         Function_Return sHtml
@@ -525,20 +535,8 @@ Object oStartCenter_vw is a cRDCDbView
 
     // The plain card: every existing caller, unchanged - the click stays on the card itself.
     Function CardHtml String sId String sAccent String sIcon String sTitle String sBody String sExtra String sFoot String sAction Returns String
-        Function_Return (CardHtmlEx(Self, sId, sAccent, sIcon, sTitle, sBody, sExtra, sFoot, sAction, False))
+        Function_Return (CardHtmlEx(Self, sId, sAccent, sIcon, sTitle, sBody, sExtra, sFoot, sAction, False, ""))
     End_Function
-
-    /* One row of the function-library breakdown: name, count, and a bar whose width is the
-       group's share of the library. The shape of the toolbox reads before any of the words do.
-
-       AND THE ROW IS ITS OWN DOOR (Nils 2026-08-07: "the Dashboard's Function Library links
-       constrains the grid depending on which function group is clicked - the same for the Start
-       Center"). sAction is the id the board's OnClick maps to an FnGroup; blank leaves the row
-       inert, which is what a zero-count group deserves - a filter that lands on an empty grid is
-       a worse answer than no link.
-
-       Why the row and not a separate link: the count IS the link on the boards' stats card, and a
-       figure you can already read is a better target than a word added beside it. */
 
     /* THE TOUR'S POSTER FRAME - a still of the walkthrough, dressed as an embedded video (Nils
        2026-08-08: "a snap-shot of the animation in the middle, embedded so it looks like a video").
@@ -590,6 +588,15 @@ Object oStartCenter_vw is a cRDCDbView
             + CS_DivEnd)
     End_Function
 
+    // The "the ORIGINAL is open" line of steps 3 and 4 (2026-12-03): amber, larger than a lane's why,
+    // and led by a warning sign so it reads without its colour (.sc-warnline).
+    Function WarnLineHtml String sText Returns String
+        Function_Return ((DivOpen("sc-warnline")) ;
+            + CS_SpanOpen + CS_WarnSign + CS_SpanEnd ;
+            + CS_SpanOpen + sText + CS_SpanEnd ;
+            + CS_DivEnd)
+    End_Function
+
     Function TourPosterHtml Returns String
         String sHtml
 
@@ -627,42 +634,104 @@ Object oStartCenter_vw is a cRDCDbView
         Function_Return sHtml
     End_Function
 
-    // sBarCls names one of the .sc-fg-bar i.fgb-* colours in application.css. It used to be the whole
-    // CSS declaration, passed in as a string and pasted into a style= - the bar's colour is fixed per
-    // group, so it was never a value; only the width is.
-    Function FnRowHtml String sName Integer iCount Integer iTotal String sBarCls String sAction Returns String
-        Integer iPct
-        String sOpen
-        Move 0 to iPct
-        If (iTotal > 0) ;
-            Move ((iCount * 100) / iTotal) to iPct
-        If (sAction = "") ;
-            Move (DivOpen("sc-fg-row")) to sOpen
-        Else ;
-            Move (DivOpenClick("sc-fg-row sc-fg-row-on", sAction, "" ;
-                , ("Show only the " + sName + " functions"))) to sOpen
-        Function_Return (sOpen + (SpanOpen("sc-fg-n")) + sName + (CS_SpanEnd + (SpanOpen("sc-fg-v"))) + String(iCount) + (CS_SpanEnd + (SpanOpen("sc-fg-bar"))) ;
-            + '<i class="' + sBarCls + '" style="--w:' + String(iPct) + '%"></i>' ;
-            + CS_SpanEnd + CS_DivEnd)
+    /* THE MAIN AREA - Getting started as FOUR NUMBERED TILES ON ONE ROW (Nils 2026-12-03):
+
+         1  Watch DFRefactor in action - with its length, so pressing play has a known cost
+         2  Target DataFlex version    - the strip that sat across the top, as the step it is
+         3  Make a workspace copy      - live at all times; it starts by asking WHICH workspace
+         4  Ready to start             - the two doors stacked, "Guided dashboard" above "Manual dashboard"
+
+       Why numbers: two user reports in one week of a first session gone wrong - functions ticked in
+       the library and run on an original workspace. The screen offered three equal cards and a band,
+       and the cards were taken as the way in. Numbers say the order the screen means, and the order
+       is the advice: see it, copy, then choose a door.
+
+       Why one row, and short (Nils, the same day, after a first cut that kept the cards tall and the
+       doors in a band beneath them): the steps read as a sequence only side by side, and short, all of
+       Getting started fits in one glance. So the tiles carry no glyph - the number is the tile's mark -
+       and each door's long description is its tooltip: the tile says only what tells the two apart.
+       The watch tile keeps its poster (Nils: "the video look") - it is what says "a video" at a glance.
+
+       The function-library card left the row for the sidebar (LibrarySideHtml): it is reference, not
+       a step. Step 2 no longer waits for an open workspace or a target - it asks for both
+       (StartWorkspaceCopy). The guided door no longer greys without a target - it asks for one. The
+       only gate left is the real one: a dashboard needs an open workspace. */
+
+    // A step's number in its circle, then the title - one flex row, so the number centres on the line.
+    Function StepTitleHtml Integer iStep String sTitle Returns String
+        Function_Return ((SpanOpen("sc-step-n")) + String(iStep) + CS_SpanEnd + CS_SpanOpen + sTitle + CS_SpanEnd)
     End_Function
 
-    /* THE MAIN AREA - one Getting Started tab, three cards, and the lane band beneath them.
-       Three cards, not four (Nils 2026-08-06). The lanes were tried as a fourth column and it was
-       the wrong weighting twice over: three of these are prepare / understand / watch and the
-       lanes are begin, so four equal columns claimed four equal choices; and measured, the fourth
-       column cost every card 54px of extra height while leaving each lane a quarter of the width
-       its description needs. The band is where the row arrives.
+    /* STEP 2 - THE TARGET DATAFLEX VERSION, a tile of Getting started (Nils 2026-12-03). From
+       2026-08-06 it was a strip across the top of the screen, full width because the target is global
+       (SysFile.CompilerPath, restored at startup, unchanged by opening a workspace). As a numbered step
+       it says what the strip could not: it comes BEFORE the copy and the dashboards - the copy's .sws
+       is made for it, and the guided dashboard compiles with it. The strip went, so the setting still
+       has one place on the screen. Narrower than its neighbours (.sc-cards): it holds a version and a
+       file name.
 
-       The lane descriptions are the point, not decoration. The old two-path flow diagram was
-       dropped because the difference between the paths was hard to explain and users could not
-       tell them apart - and the honest one-line separator is "no compile required": guided needs
-       a compiler and a program, manual needs neither. That is also why the guided lane is the one
-       that greys with no target, and the manual lane stays live: the screen never becomes a wall. */
+       ONE choice, not two: Set psCompiler calls ResolveTargetDataFlex, which reads the version and the
+       Pkg folder off the compiler path, so "DataFlex 26.0" is the compiler's readout and never a
+       separate setting. The version block keeps the boards' .dash-tile.t-target amber (.sc-tgt) - one
+       setting, one look - but has no click of its own: the whole tile is the click ("target"), and a
+       handler inside it would fire as well (see CardHtmlEx). */
+    Function TargetTileHtml Returns String
+        String sVer sComp sCompBase sBits sTgtClass sTgtV sFoot sExtra
+        Integer iPos
+
+        Get psTargetDfVersion of ghoApplication to sVer
+        Get psCompiler        of ghoApplication to sComp
+        Move (RightPos("\", sComp)) to iPos
+        If (iPos > 0) ;
+            Move (Right(sComp, (Length(sComp) - iPos))) to sCompBase
+        Else ;
+            Move sComp to sCompBase
+        Get psCompilerBitness of ghoApplication to sBits
+        If (sBits <> "") ;
+            Move (" (" + sBits + ")") to sBits
+        If (sComp = "") Begin
+            Move "sc-tgt sc-tgt-warn" to sTgtClass
+            Move "No version chosen" to sTgtV
+            Move "Choose the target DataFlex version" to sFoot
+        End
+        Else Begin
+            Move "sc-tgt" to sTgtClass
+            If (sVer = "") ;
+                Move "DataFlex (version unknown)" to sTgtV
+            Else ;
+                Move ("DataFlex" * sVer) to sTgtV
+            Move "Change" to sFoot
+        End
+        Move ((DivOpen(sTgtClass)) + (SpanOpen("sc-tgt-ico")) + (DashIcon(CS_GlyphSettings)) + CS_SpanEnd ;
+            + (SpanOpen("sc-tgt-v")) + sTgtV + CS_SpanEnd + CS_DivEnd) to sExtra
+        If (sComp <> "") ;
+            Move (sExtra + (DivOpen("sc-tgt-comp")) + (ScEscaped(Self, (sCompBase + sBits))) + CS_DivEnd) to sExtra
+        Function_Return (CardHtml(Self, "target", "target", "", (StepTitleHtml(Self, 2, "Target DataFlex version")), "The DataFlex version the code is moving to.", sExtra, sFoot, "target"))
+    End_Function
+
+    /* One door in the last step: the lane's colours, compact (.sc-door). Live, the whole door is the
+       click target and a chevron says it opens; shut, it has no handler. sLine says what the dashboard
+       does; sNote, already built, goes under it - the manual door's warning, or what a door asks first.
+       The doors are siblings inside a tile that has no handler of its own. */
+    Function DoorHtml String sCls String sId String sIcon String sTitle String sTag String sLine String sNote String sTip Boolean bLive Returns String
+        String sHtml
+
+        If (bLive) ;
+            Move (DivOpenClick(("sc-lane sc-door " + sCls), sId, "", sTip)) to sHtml
+        Else ;
+            Move (DivOpen(("sc-lane sc-door sc-lane-off " + sCls))) to sHtml
+        Move (sHtml + (DivOpen("sc-lane-t")) + sIcon + CS_SpanOpen + sTitle + CS_SpanEnd + sTag) to sHtml
+        If (bLive) ;
+            Move (sHtml + (SpanOpen("sc-door-go")) + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd) to sHtml
+        Move (sHtml + CS_DivEnd + (DivOpen("sc-lane-s")) + sLine + CS_DivEnd + sNote + CS_DivEnd) to sHtml
+        Function_Return sHtml
+    End_Function
+
     Function MainHtml Returns String
-        String sHtml sComp sVer sNeeds sGuidedClass sGuidedWhy sExtra sWatchFoot sWatchAction
-        String sWS sCopyFoot sCopyAction sManualClass sManualWhy sBandSub sTourPath
-        String sCopyRec sCopiedRec sDay
-        Integer iMod iTidy iU64 iOther iTotal
+        String sHtml sComp sVer sMajor sWS sNeeds sCopyAccent sCopyFoot sCopyAlt sCopyAction sDay sCopyRec sCopiedRec
+        String sTourPath sWatchFoot sWatchAction sWatchBody sGuidedNote sManualNote sTag sWhy
+        Integer iLane iMajor
+        Boolean bInner
 
         Get psCompiler of ghoApplication to sComp
         Get psTargetDfVersion of ghoApplication to sVer
@@ -674,21 +743,38 @@ Object oStartCenter_vw is a cRDCDbView
         Move (sHtml + (((DivOpen("sc-tabs")) + (DivOpen("sc-tab")) + 'Getting started') + CS_DivEnd + CS_DivEnd)) to sHtml
         Move (sHtml + (DivOpen("sc-cards"))) to sHtml
 
-        /* (a) MAKE A WORKSPACE COPY - TWO prerequisites, not one (Nils 2026-08-06).
-          It copies THE LOADED WORKSPACE: RunWorkspaceCopy opens with
-          "Get psSWSFile ... If (sSws = "") Function_Return False", so with none open the card
-          was offering an action that returns immediately - the dead-button pattern, in the
-          screen written to remove it. The first cut gated on the target alone.
+        // 1  WATCH IT WORK - live only when the shipped page is on disk (see TourPagePath), and it says
+        //    how long the page plays (CI_SCTourSeconds).
+        Get TourPagePath to sTourPath
+        If (sTourPath = "") Begin
+            Move "" to sWatchAction
+            Move "The walkthrough page is missing" to sWatchFoot
+        End
+        Else Begin
+            Move "watch" to sWatchAction
+            Move ("Play " + CS_EmDash + " opens in your browser") to sWatchFoot
+        End
+        Move ('Watch how to handle the program. It only takes ' + String(CI_SCTourSeconds) + ' seconds.') to sWatchBody
+        Move (sHtml + (CardHtml(Self, "watch", "watch", "", (StepTitleHtml(Self, 1, "Watch DFRefactor in action")), sWatchBody, (TourPosterHtml(Self)), sWatchFoot, sWatchAction))) to sHtml
 
-          The two are named in the order they BLOCK, not the order they appear in the sidebar:
-          with no workspace there is nothing to copy at all, while with no target there is
-          something to copy and only the derived .sws is missing. So the workspace is asked for
-          first even though Target sits above it.
+        // 2  THE TARGET - see TargetTileHtml.
+        Move (sHtml + (TargetTileHtml(Self))) to sHtml
 
-          It deliberately does NOT mention retargeting libraries - the copy and the derived .sws
-          are built and live-verified, that is not. */
+        /* 3  MAKE A WORKSPACE COPY - live at all times (Nils 2026-12-03: "it should be available at
+              all times. And the first thing it provides the user with is to select the workspace to
+              be copied"). The click runs StartWorkspaceCopy: the target first if none is chosen,
+              then the workspace to copy, then the copy dialog. A note appears only when the OPEN
+              workspace is one side of a copy: RecordWorkspaceCopy remembers each copy made here, a
+              copy deleted or moved since is not believed, and the FOLDER is named rather than the
+              .sws, since from DataFlex 26 a copy's .sws keeps the original's name. Then the click
+              moves to the card's links (bInner), so a stray click on the note opens no dialog.
+              Otherwise the note says which .sws the copy gets - JSON from DataFlex 26, the format's
+              first version. The texts are Nils's (2026-12-03). */
         Move "copy" to sCopyAction
-        Move "Choose what to copy" to sCopyFoot
+        Move "Choose a workspace to copy" to sCopyFoot
+        Move "" to sCopyAlt
+        Move "" to sNeeds
+        Move False to bInner
         Move "" to sCopyRec
         Move "" to sCopiedRec
         If (sWS <> "") Begin
@@ -696,29 +782,14 @@ Object oStartCenter_vw is a cRDCDbView
             If (sCopyRec = "") ;
                 Get WorkspaceCopyMadeRecord of ghoApplication sWS to sCopiedRec
         End
-        If (sWS = "") Begin
-            Move (((DivOpen("sc-needs sc-needs-off")) + 'Open a workspace first. This copies the workspace that is open. ') + (BoldText("Use Open workspace on the left.")) + CS_DivEnd) to sNeeds
-            Move "" to sCopyAction
-            Move "Open a workspace first" to sCopyFoot
-        End
-        /* A COPY IS NOT OFFERED A COPY (Nils 2026-10-07: "It doesn't make much sense to copy a copy, does
-           it? ... it can be confusing to see the suggestion to copy when it already has been done").
-           RecordWorkspaceCopy remembers each copy made here, so the card can tell which side of a copy
-           the open workspace is. The COPY gets the fact and no action. The ORIGINAL gets its copy and
-           "Open the copy" - refactoring the original by mistake is the risk this card exists for, and a
-           second copy beside the first helps nobody. Both come before the target test, because neither
-           needs a target. A copy deleted or moved since is not believed (WorkspaceCopyMadeRecord), and
-           the card offers a copy as before. The FOLDER is named, not the .sws: from DataFlex 26 a copy's
-           .sws keeps the original's name, so the folder is what tells the two apart. */
-        Else If (sCopyRec <> "") Begin
+        If (sCopyRec <> "") Begin
             Move (WorkspaceCopyRecordDateText(sCopyRec)) to sDay
             If (sDay <> "") ;
                 Move (", made on " + sDay) to sDay
-            Move ((DivOpen("sc-needs")) + 'This workspace is a copy of the one in ' ;
+            Move ((DivOpen("sc-needs sc-needs-done")) + 'This workspace is a copy of the one in ' ;
                 + (BoldText(ScFolderOf(Self, WorkspaceCopyRecordPath(sCopyRec)))) ;
                 + sDay + '. The original is untouched, so work on this one directly.' + CS_DivEnd) to sNeeds
-            Move "" to sCopyAction
-            Move "Already a copy" to sCopyFoot
+            Move True to bInner
         End
         Else If (sCopiedRec <> "") Begin
             Move (WorkspaceCopyRecordDateText(sCopiedRec)) to sDay
@@ -729,157 +800,167 @@ Object oStartCenter_vw is a cRDCDbView
                 + '. Work on the copy, so that this original stays as it is.' + CS_DivEnd) to sNeeds
             Move "opencopy" to sCopyAction
             Move "Open the copy" to sCopyFoot
+            Move ((SpanOpenClick("sc-lnk sc-card-alt", "copy", "", "")) + 'Copy another ' + (DashIcon(CS_GlyphChevron)) + CS_SpanEnd) to sCopyAlt
+            Move True to bInner
         End
-        Else If (sComp = "") Begin
-            Move (((DivOpen("sc-needs sc-needs-off")) + 'Choose the target DataFlex version first. The copy gets its own workspace file (.sws) for that version. ') + (BoldText("Choose it at the top.")) + CS_DivEnd) to sNeeds
-            Move "" to sCopyAction
-            Move "Choose a DataFlex version first" to sCopyFoot
-        End
-        Else ;
-            Move ((DivOpen("sc-needs")) + 'The copy gets its own workspace file (.sws) for ' ;
-                + (BoldHtml('DataFlex' * sVer)) + '.' + CS_DivEnd) to sNeeds
-        Move (sHtml + (CardHtml(Self, "copy", "copy", (DashIcon(CS_GlyphStack)), "Make a workspace copy", "DFRefactor changes the source files directly. Copy the workspace first and work on the copy. The original stays as it is, so you can still build from it.", sNeeds, sCopyFoot, sCopyAction))) to sHtml
-
-        // (b) THE LIBRARY. Counted live through the same CountFnGroup the boards' stats card uses,
-        //     so this figure and that one cannot drift.
-        Get CountFnGroup of ghoTileMarkup eFnGroupModernization to iMod
-        Get CountFnGroup of ghoTileMarkup eFnGroupCleanup       to iTidy
-        Get CountFnGroup of ghoTileMarkup eFnGroupUnicode64     to iU64
-        Get CountFnGroup of ghoTileMarkup eFnGroupOther         to iOther
-        Move (iMod + iTidy + iU64 + iOther) to iTotal
-        /* Each row opens the library FILTERED to its own group, exactly as the boards' figures do
-           - same four ids, so both screens meet the grid through the one SetFnGroupFilterEx path.
-           A zero-count group passes "" and stays inert rather than offering a link to an empty
-           grid. The footer keeps the unfiltered door. */
-        Move (DivOpen("sc-fg")) to sExtra
-        Move (sExtra + (FnRowHtml(Self, "Modernization", iMod,   iTotal, "fgb-mod"  , (If(iMod   > 0, "fnlibmod",   ""))))) to sExtra
-        Move (sExtra + (FnRowHtml(Self, "Tidy Up",       iTidy,  iTotal, "fgb-tidy" , (If(iTidy  > 0, "fnlibtidy",  ""))))) to sExtra
-        Move (sExtra + (FnRowHtml(Self, "x64 + Unicode", iU64,   iTotal, "fgb-u64"  , (If(iU64   > 0, "fnlibu64",   ""))))) to sExtra
-        Move (sExtra + (FnRowHtml(Self, "Other",         iOther, iTotal, "fgb-other", (If(iOther > 0, "fnlibother", ""))))) to sExtra
-        Move (sExtra + CS_DivEnd) to sExtra
-        Move (sHtml + (CardHtmlEx(Self, "fnlib", "fns", (DashIcon(CS_GlyphListcheck)), (String(iTotal) + " refactoring functions"), "Each one makes one kind of change to the source code and has been developed meticulously. More than 3,000 unit tests check them and run again after every change to DFRefactor, so a change that breaks something is caught before a release.", sExtra, "Show all functions", "fnlib", True))) to sHtml
-
-        // (c) WATCH IT WORK - live only when the shipped page is actually on disk. See CS_SCTourFile.
-        Get TourPagePath to sTourPath
-        If (sTourPath = "") Begin
-            Move "" to sWatchAction
-            Move "The walkthrough page is missing" to sWatchFoot
-        End
+        Else If (sComp = "") ;
+            Move ((DivOpen("sc-needs")) + 'A .sws file for the target DataFlex version is automatically created for the copied workspace, so it asks for that version first.' + CS_DivEnd) to sNeeds
         Else Begin
-            Move "watch" to sWatchAction
-            Move ("Play " + CS_EmDash + " opens in your browser") to sWatchFoot
+            Move sVer to sMajor
+            If (Pos(".", sMajor) > 1) ;
+                Move (Left(sMajor, (Pos(".", sMajor) - 1))) to sMajor
+            Move 0 to iMajor
+            If (sMajor <> "") ;
+                Move sMajor to iMajor
+            If (iMajor >= 26) ;
+                Move ((DivOpen("sc-needs")) + 'A ' + (BoldHtml('DataFlex' * sMajor)) + ' JSON type .sws file is automatically created for the copied workspace.' + CS_DivEnd) to sNeeds
+            Else If (iMajor > 0) ;
+                Move ((DivOpen("sc-needs")) + 'A ' + (BoldHtml('DataFlex' * sMajor)) + ' .sws file is automatically created for the copied workspace.' + CS_DivEnd) to sNeeds
+            Else ;
+                Move ((DivOpen("sc-needs")) + 'A .sws file for the target DataFlex version is automatically created for the copied workspace.' + CS_DivEnd) to sNeeds
         End
-        /* NO BODY LINE on this card (Nils 2026-08-08). It read "One lap end to end: pick a program,
-           Check, run the plan, tidy up, done" - which stopped being true when the walkthrough grew
-           its setup half: the lap now opens with the target, the workspace copy and the folder
-           scope, none of which that sentence mentions. Rather than restate twelve steps in one
-           line, the card says nothing: the poster below it IS the description, and the two lines
-           it gives back are the tallest card's height, which all three cards inherit. */
-        Move (sHtml + (CardHtml(Self, "watch", "watch", (DashIcon(CS_GlyphVideo)), "Watch DFRefactor in action", "", (TourPosterHtml(Self)), sWatchFoot, sWatchAction))) to sHtml
-        Move (sHtml + CS_DivEnd) to sHtml
-
-        /* ---- THE TWO DOORS. BOTH REQUIRE A WORKSPACE (Nils 2026-08-06) ----
-
-           A lane used to ask for a workspace and then go: with none open it popped the .sws dialog
-           and carried on into the board. That reads as helpful and is not - it means the screen has
-           two places that open a workspace, and the one you did not use is the one on the left with
-           the recent list beside it. Requiring it instead makes the sequence single-file: choose a
-           target, open a workspace, then pick a lane - each step lit only once the one before it is
-           satisfied, which is the same rule the copy card follows.
-
-           GUIDED needs BOTH, MANUAL needs only the workspace. That is not an inconsistency, it is
-           the difference between the lanes stated in behaviour: a Check compiles, so it needs a
-           compiler; a manual run never compiles, so it does not. The band's own subtitle says so
-           when the target is what is missing, and the manual lane stays live in that state - the
-           screen offers a working way in rather than locking both doors. */
-        // Driven by LaneState, the same function the masthead's quick links read - so the band and
-        // the links cannot disagree about which doors are open. (The literal sWS/sComp tests that
-        // used to live here are what LaneState now holds.)
-        Move "" to sGuidedWhy
-        Move "" to sManualWhy
-        If ((LaneState(Self)) = 0) Begin
-            Move "sc-lane sc-lane-guided sc-lane-off" to sGuidedClass
-            Move "sc-lane sc-lane-manual sc-lane-off" to sManualClass
-            Move (_LaneWhyHtml(Self, 'Open a workspace first.')) to sGuidedWhy
-            Move (_LaneWhyHtml(Self, 'Open a workspace first.')) to sManualWhy
-            Move "Open a workspace on the left. Both dashboards work on the workspace that is open." to sBandSub
+        /* THE ORIGINAL IS OPEN (Nils 2026-12-03): the open workspace is not a copy made by DFRefactor.
+           The tile gets an amber edge (.sc-card-warn) and a warning line above its note, so the step
+           that fixes it is the one that stands out. With a copy already made, the note under it
+           offers to open that copy. */
+        Move "copy" to sCopyAccent
+        If (sWS <> "" and sCopyRec = "") Begin
+            Move "copy sc-card-warn" to sCopyAccent
+            If (sCopiedRec <> "") ;
+                Move ((WarnLineHtml(Self, 'The workspace that is open is the original.')) + sNeeds) to sNeeds
+            Else ;
+                Move ((WarnLineHtml(Self, 'The workspace that is open is not a copy. Make a copy before you start.')) + sNeeds) to sNeeds
         End
-        Else Begin
-            Move "sc-lane sc-lane-manual" to sManualClass
-            If ((LaneState(Self)) = 1) Begin
-                Move "sc-lane sc-lane-guided sc-lane-off" to sGuidedClass
-                Move (_LaneWhyHtml(Self, 'It compiles the program. Choose the target DataFlex version first.')) to sGuidedWhy
-                Move "Manual refactoring is ready. Guided refactoring compiles the program, so it needs the target DataFlex version first." to sBandSub
-            End
-            Else Begin
-                Move "sc-lane sc-lane-guided" to sGuidedClass
-                Move ("Both work on " + (BoldHtml((ScEscaped(Self, WorkspaceShortName(ghoTileMarkup, sWS))))) + ". You can switch between them at any time.") to sBandSub
-            End
+        Move (sHtml + (CardHtmlEx(Self, "copy", sCopyAccent, "", (StepTitleHtml(Self, 3, "Make a workspace copy")), "DFRefactor makes changes to source files. This helps you make a copy of a workspace first and then work on the copy. The original stays intact and you can continue to develop in it.", sNeeds, sCopyFoot, sCopyAction, bInner, sCopyAlt))) to sHtml
+
+        /* 4  READY TO START - the two doors stacked, Guided on top (Nils 2026-12-03). Both need an open
+              workspace and nothing else: the guided door, clicked with no target chosen, asks for one
+              and then opens the board (OnHtmlClick). Driven by LaneState, which the masthead's quick
+              links read too, so the two cannot disagree. */
+        /* The doors' texts say what each dashboard does and what it leaves to you (Nils 2026-12-03: "add
+           better explanations ... and especially a warning for the manual dashboard"). The manual door
+           always carries its warning - a few functions at a time, on a copy - with a warning sign, so it
+           reads without its colour. With no workspace open, ONE line under the tile's title says so,
+           rather than the same reason in both doors - and points to step 3, not to Open: opening is
+           how an original gets worked on (2026-12-03). With an original open, the same one line says
+           that instead. */
+        Move (LaneState(Self)) to iLane
+        Move ((SpanOpen("sc-door-tag")) + 'Recommended' + CS_SpanEnd) to sTag
+        Move "" to sWhy
+        Move "" to sGuidedNote
+        If (iLane = 0) ;
+            Move (_LaneWhyHtml(Self, 'Make a workspace copy first (step 3), or open a copy you made before. Both dashboards work on the workspace that is open.')) to sWhy
+        // The ORIGINAL is open (2026-12-03): said once, for both doors - see step 3 above.
+        Else If (sCopyRec = "") Begin
+            If (sCopiedRec <> "") ;
+                Move (WarnLineHtml(Self, 'This is the original workspace, and a copy of it exists. Open the copy in step 3 and work on that.')) to sWhy
+            Else ;
+                Move (WarnLineHtml(Self, 'This workspace is not a copy made by DFRefactor, so both dashboards change its own source files. Step 3 makes a copy to work on.')) to sWhy
         End
-        Move (sHtml + (DivOpen("sc-band")) + (DivOpen("sc-band-head")) ;
-                + (SpanOpen("sc-band-h")) + 'Ready to start' + CS_SpanEnd ;
-                + (SpanOpen("sc-band-s")) + sBandSub + CS_SpanEnd ;
-                + CS_DivEnd + (DivOpen("sc-band-lanes"))) to sHtml
+        If (iLane = 1) ;
+            Move ((DivOpen("sc-door-note")) + 'It asks for the target DataFlex version first.' + CS_DivEnd) to sGuidedNote
+        Move ((DivOpen("sc-door-warn")) + CS_SpanOpen + CS_WarnSign + CS_SpanEnd ;
+            + CS_SpanOpen + 'For experienced users. Choose only a few functions at a time, and run them on a copy of the workspace.' + CS_SpanEnd + CS_DivEnd) to sManualNote
+        Move (sHtml + (DivOpen("sc-card sc-card-tgt")) + (DivOpen("sc-card-h")) + (StepTitleHtml(Self, 4, "Ready to start")) + CS_DivEnd + sWhy) to sHtml
+        Move (sHtml + (DivOpen("sc-doors"))) to sHtml
+        Move (sHtml + (DoorHtml(Self, "sc-lane-guided", "guided", (DashIcon(CS_GlyphSparkles)), "Guided dashboard", sTag, ;
+            'DFRefactor compiles and analyzes the code, finds what needs to be changed, and plans the fixes. Nothing is changed until you approve the plan.', sGuidedNote, ;
+            "The recommended choice. A Check compiles the program and runs an advanced analysis of the source code to find what needs to be changed. You get one list, the most serious first, and a plan to fix it. You approve the plan and the DFRefactor engine runs it.", ;
+            (iLane > 0)))) to sHtml
+        // "or" between the doors - they are two different ways to work, and the word says so (2026-12-03).
+        // Not a click target: it is a sibling of the doors, in a tile that has no handler of its own.
+        Move (sHtml + (DivOpen("sc-door-or")) + 'or' + CS_DivEnd) to sHtml
+        Move (sHtml + (DoorHtml(Self, "sc-lane-manual", "manual", (DashIcon(CS_GlyphManual)), "Manual dashboard", "", ;
+            'You choose the files and the refactoring functions yourself. Nothing is compiled or analyzed first, so nothing tells you which functions are needed.', sManualNote, ;
+            "Not suggested unless you already know exactly what needs to be changed. You pick the files or folders and the refactoring functions and run them. The compiler is not used, and the source code is not analyzed first.", ;
+            (iLane > 0)))) to sHtml
+        Move (sHtml + CS_DivEnd + CS_DivEnd) to sHtml     // the doors, the tile
 
-        // The lane opens clickable only when there is somewhere to go. It used to be built in
-        // three steps - tag, maybe an attribute, then the ">" on the NEXT statement - which is why
-        // the opening tag was split across three lines of DataFlex and a literal.
-        If (sWS <> "" and sComp <> "") ;
-            Move (sHtml + (DivOpenClick(sGuidedClass, "guided", "", ""))) to sHtml
-        Else ;
-            Move (sHtml + (DivOpen(sGuidedClass))) to sHtml
-        // The sparkles, as the toolbar's Guided Dashboard button (2026-10-04). It was the ticked list, which is
-        // the refactoring list's glyph - the function-library card above uses it - so it said two things.
-        Move (sHtml + (DivOpen("sc-lane-t")) + (DashIcon(CS_GlyphSparkles)) + ('Guided refactor' + CS_DivEnd + ((DivOpen("sc-lane-s")) + (BoldText("The recommended choice.")) + ' A Check compiles the program and runs an advanced analysis of the source code to find what needs to be changed. You get one list, the most serious first, and a plan to fix it. You approve the plan and the DFRefactor engine runs it.') + CS_DivEnd) + sGuidedWhy) to sHtml
-        // "Dashboard..." on BOTH lanes (Nils 2026-08-06). It names the DESTINATION rather than
-        // the act, which is what the two links actually differ in - and they do not need to
-        // differ in wording, because the lane title directly above already says which one.
-        If (sWS <> "" and sComp <> "") ;
-            Move (sHtml + ((DivOpen("sc-lane-foot")) + (SpanOpen("sc-lane-go")) + 'Dashboard') + CS_Ellipsis + ' ' + (DashIcon(CS_GlyphChevron)) + (CS_SpanEnd + CS_DivEnd)) to sHtml
-        Move (sHtml + CS_DivEnd) to sHtml
-
-        // The lane opens clickable only when there is somewhere to go. It used to be built in
-        // three steps - tag, maybe an attribute, then the ">" on the NEXT statement - which is why
-        // the opening tag was split across three lines of DataFlex and a literal.
-        If (sWS <> "") ;
-            Move (sHtml + (DivOpenClick(sManualClass, "manual", "", ""))) to sHtml
-        Else ;
-            Move (sHtml + (DivOpen(sManualClass))) to sHtml
-        // The Manual Dashboard's own hand (2026-10-04) - CS_GlyphManual, the toolbar button's artwork traced into a
-        // glyph - so the lane, the button and the board's tab show one picture.
-        Move (sHtml + (DivOpen("sc-lane-t")) + (DashIcon(CS_GlyphManual)) + ('Manual refactor' + CS_DivEnd + ((DivOpen("sc-lane-s")) + (BoldText("Not suggested")) + ' unless you already know exactly what needs to be changed. You pick the files or folders and the refactoring functions and run them. The compiler is not used, and the source code is not analyzed first. Useful for one function on one file or folder, or for running a function again after a change made by hand.')) + CS_DivEnd + sManualWhy) to sHtml
-        If (sWS <> "") ;
-            Move (sHtml + ((DivOpen("sc-lane-foot")) + (SpanOpen("sc-lane-go")) + 'Dashboard') + CS_Ellipsis + ' ' + (DashIcon(CS_GlyphChevron)) + (CS_SpanEnd + CS_DivEnd)) to sHtml
-        Move (sHtml + CS_DivEnd) to sHtml
-
-        Move (sHtml + (CS_DivEnd + CS_DivEnd)) to sHtml
-        Move (sHtml + CS_DivEnd) to sHtml
+        Move (sHtml + CS_DivEnd) to sHtml                 // the tiles
+        Move (sHtml + CS_DivEnd) to sHtml                 // the main area
         Function_Return sHtml
     End_Function
 
     /* The whole board. ONE tile, because two span-6 tiles do not level their heights - see the
        header note. The wrapper carries NO data-ServerOnClick; every control carries its own.
 
-       Masthead and Target strip are FULL WIDTH, above the two columns, so they cost the sidebar
-       and the main area exactly the same height and cannot skew the two against each other - the
-       defect that moving the target out of the sidebar was fixing. */
+       The masthead is FULL WIDTH, above the two columns, so it costs the sidebar and the main area
+       exactly the same height. The target strip that sat under it is step 2 of Getting started now
+       (TargetTileHtml, 2026-12-03). */
     Function BoardHtml Returns String
-        Function_Return ((DivOpen("sc-wrap")) + (MastheadHtml(Self)) + (TargetStripHtml(Self)) ;
+        Function_Return ((DivOpen("sc-wrap")) + (MastheadHtml(Self)) ;
                          + (DivOpen("sc")) + (SideHtml(Self)) + (MainHtml(Self)) + (CS_DivEnd + CS_DivEnd))
     End_Function
 
+    /* STEP 2's CLICK (Nils 2026-12-03: "the first thing it provides the user with is to select the
+       workspace to be copied"). In the order the copy needs things:
+
+         1. the target DataFlex version, if none is chosen - the copy gets its own .sws for it, and the
+            copy dialog cannot ask for that itself;
+         2. the workspace to copy, from the Open dialog the sidebar uses (which also puts it in Recent);
+         3. two answers that need no copy: a workspace that IS a copy made here opens as it is (a copy
+            of a copy helps nobody), and an original that already HAS a copy offers that copy first -
+            No makes another;
+         4. the chosen workspace is opened, because the copy dialog copies the open workspace
+            (ActivateCopyScopeDialog, on oMain), and the dialog follows.
+
+       A Cancel anywhere stops there and changes nothing. */
+    Procedure StartWorkspaceCopy
+        String sComp sFile sRec sDay sWS
+        Integer eResponse
+
+        Get psCompiler of ghoApplication to sComp
+        If (sComp = "") Begin
+            Send OpenCompilerSettings of ghoBoardActions
+            Get psCompiler of ghoApplication to sComp
+            If (sComp = "") ;
+                Procedure_Return
+        End
+
+        Get SelectWorkspaceFile of ghoApplication to sFile
+        If (sFile = "") ;
+            Procedure_Return
+
+        Get WorkspaceCopyOriginRecord of ghoApplication sFile to sRec
+        If (sRec <> "") Begin
+            Move (WorkspaceCopyRecordDateText(sRec)) to sDay
+            If (sDay <> "") ;
+                Move (", made on " + sDay) to sDay
+            Send FTInfoBox ("This workspace is already a copy of the one in " + ScFolderOf(Self, WorkspaceCopyRecordPath(sRec)) + sDay + ". The original is untouched, so work on this one directly. It opens now.") "Already a copy"
+            Send UpdateWorkspaceSelectorDisplay of ghoApplication sFile
+            Procedure_Return
+        End
+
+        Get WorkspaceCopyMadeRecord of ghoApplication sFile to sRec
+        If (sRec <> "") Begin
+            Move (WorkspaceCopyRecordDateText(sRec)) to sDay
+            If (sDay <> "") ;
+                Move (" on " + sDay) to sDay
+            Move (FTYesNoBox(("A copy of this workspace was made" + sDay + ", in " + ScFolderOf(Self, WorkspaceCopyRecordPath(sRec)) + "." + Character(10) + Character(10) + "Open that copy? No makes another copy."), "A copy exists", MB_DEFBUTTON1)) to eResponse
+            If (eResponse = MBR_Yes) Begin
+                Send UpdateWorkspaceSelectorDisplay of ghoApplication (WorkspaceCopyRecordPath(sRec))
+                Procedure_Return
+            End
+        End
+
+        // Open it, unless it is open already - and stop if it did not open, rather than copy whatever is.
+        Get psSWSFile of ghoApplication to sWS
+        If (Uppercase(sWS) <> Uppercase(sFile)) Begin
+            Send UpdateWorkspaceSelectorDisplay of ghoApplication sFile
+            Get psSWSFile of ghoApplication to sWS
+            If (Uppercase(sWS) <> Uppercase(sFile)) ;
+                Procedure_Return
+        End
+        Send ActivateCopyScopeDialog of (phoMainPanel(ghoApplication))
+    End_Procedure
+
     /* The board's own deferred work, on a native tick: the repaint that several Activate fires per tab switch
-       coalesce into (CI_SCRefresh), and the trip to Select Folders after a load that left nothing selected
-       (CI_SCSelectFolders) - OnWorkspaceLoaded runs on a broadcast during the load, and a view activated from
-       inside that is how a screen ends up half-painted over a board that is still clearing. The page clicks run
-       in oTile_Board's OnHtmlClick, after the web click has returned (the library's click relay), since
-       2026-10-07. */
+       coalesce into (CI_SCRefresh). The page clicks run in oTile_Board's OnHtmlClick, after the web click has
+       returned (the library's click relay), since 2026-10-07. */
     Object oSCDeferTimer is a cFTDeferTimer
         Procedure OnDeferredAction Integer iAction String sParam
             If (iAction = CI_SCRefresh) ;
                 Send RefreshBoard of (oStartCenter_vw(Self))
-            If (iAction = CI_SCSelectFolders) ;
-                Send Activate_oSelectFoldersView of (Client_Id(phoMainPanel(ghoApplication)))
         End_Procedure
     End_Object
 
@@ -1023,7 +1104,7 @@ Object oStartCenter_vw is a cRDCDbView
                about it. */
             Procedure OnHtmlClick String sId String sParam
                 Integer iIdx eGroup
-                String sFile sWS sTarget
+                String sFile sWS sTarget sComp
                 String[] asRecent
                 Boolean bOk bBelow
                 Handle hoInv
@@ -1057,8 +1138,9 @@ Object oStartCenter_vw is a cRDCDbView
                     Case (sId = "copy")
                         /* The migration copy-scope dialog, which lives on oMain (DFRefactorFT.src) and was
                            reachable only by the Alt+P development shortcut before this card gave it a home.
-                           Reached the same way the Split View toolbar button reaches SplitViewWorkspace. */
-                        Send ActivateCopyScopeDialog of (phoMainPanel(ghoApplication))
+                           Reached the same way the Split View toolbar button reaches SplitViewWorkspace.
+                           Step 2 asks for the target and the workspace to copy first: StartWorkspaceCopy. */
+                        Send StartWorkspaceCopy of (oStartCenter_vw(Self))
                         Send RefreshBoard of (oStartCenter_vw(Self))
                         Case Break
                     Case (sId = "opencopy")
@@ -1137,13 +1219,23 @@ Object oStartCenter_vw is a cRDCDbView
                            render can be a tick behind the state that produced it (the workspace could close
                            between paint and click), and the honest answer to that race is to do nothing rather
                            than to open a dialog the user did not ask this control for. */
+                        /* THE GUIDED DOOR ASKS FOR THE TARGET (2026-12-03) instead of greying without one:
+                           a Check compiles, so the compiler dialog opens first, and the board once a target
+                           is chosen. Cancelled, the Start Center stays as it was. */
                         Get psSWSFile of ghoApplication to sWS
+                        Get psCompiler of ghoApplication to sComp
+                        If (sWS <> "" and sId = "guided" and sComp = "") Begin
+                            Send OpenCompilerSettings of ghoBoardActions
+                            Get psCompiler of ghoApplication to sComp
+                        End
                         If (sWS = "") ;
                             Send RefreshBoard of (oStartCenter_vw(Self))
-                        Else If (sId = "guided") ;
+                        Else If (sId = "manual") ;
+                            Send Activate_oManualDashboard_vw of (Client_Id(phoMainPanel(ghoApplication)))
+                        Else If (sComp <> "") ;
                             Send Activate_oDashboard_vw of (Client_Id(phoMainPanel(ghoApplication)))
                         Else ;
-                            Send Activate_oManualDashboard_vw of (Client_Id(phoMainPanel(ghoApplication)))
+                            Send RefreshBoard of (oStartCenter_vw(Self))
                         Case Break
                     Case (sId = CS_IdSelFolders)
                         Send Activate_oSelectFoldersView of (Client_Id(phoMainPanel(ghoApplication)))
@@ -1158,22 +1250,18 @@ Object oStartCenter_vw is a cRDCDbView
     End_Procedure
 
     /* A workspace opened anywhere repaints this screen - the recent list has just moved, and the
-       crumb the boards carry was rendered from the same state.
-
-       AND IF IT ARRIVED WITH NOTHING SELECTED, THE FOLDER PICKER OPENS (Nils 2026-08-06: choosing
-       folders is essential after a workspace is opened or copied). Both routes land here: the
-       Start Center's own open, and the migration copy, whose oCopyDeferTimer finishes with
+       crumb the boards carry was rendered from the same state. Both routes land here: the Start
+       Center's own open, and the migration copy, whose oCopyDeferTimer finishes with
        UpdateWorkspaceSelectorDisplay - which is what broadcasts this.
 
-       ONE-SHOT PER WORKSPACE PER SESSION, keyed on the .sws (psFolderPromptedWS), the same shape as
-       the Test Compile bar's Deep Scan suggestion. Without it this is a nag rather than a prompt:
-       zero selected is a LEGITIMATE resting state - the guided Check reads it as "every source
-       folder" - so someone who deliberately leaves it empty would be dragged into the grid on every
-       single load. Latched BEFORE the navigation, so a cancelled trip does not re-arm it.
-
-       Deferred, never called straight from here: this runs on a broadcast during a workspace load,
-       and activating a view from inside that is how a screen ends up half-painted over a board that
-       is still clearing. */
+       IT NO LONGER OPENS SELECT FOLDERS (removed 2026-12-03). From 2026-08-06 a load that left no
+       folders selected went straight to the folder picker, once per workspace per session. Its only
+       forward step was Select Functions - the manual function list - so a new user who had only
+       opened a workspace was walked into ticking functions by hand, and two user reports were exactly
+       that: a long hand-picked list run over an original workspace. The user stays here, where the
+       next step is the numbered Getting started tiles. Zero folders selected was always a legitimate
+       state (the guided Check reads it as every source folder), and the "Source folders" row in the
+       sidebar still says "None selected" and opens Select Folders when clicked. */
     /* A change made elsewhere repaints this screen too - a conversion (the Libraries dialog's offer on
        closing), a folder ticked in Select Folders - through the broadcast the boards already answer.
        Deferred like every repaint here, and never over an action that is already waiting: that
@@ -1186,21 +1274,7 @@ Object oStartCenter_vw is a cRDCDbView
     End_Procedure
 
     Procedure OnWorkspaceLoaded
-        String sWS sPrompted
-        Integer iSel
-
         Send RefreshBoard
-        Get psSWSFile of ghoApplication to sWS
-        If (sWS = "") ;
-            Procedure_Return
-        Get psFolderPromptedWS to sPrompted
-        If (sWS = sPrompted) ;
-            Procedure_Return
-        Get TotalSelectedFolders of (phoFolderSelHeaDD(ghoApplication)) to iSel
-        If (iSel <> 0) ;
-            Procedure_Return
-        Set psFolderPromptedWS to sWS
-        Send ArmAction of oSCDeferTimer CI_SCSelectFolders
     End_Procedure
 
     // Repaint on entry: the target may have been changed from a board, and the recent list may
@@ -1213,8 +1287,8 @@ Object oStartCenter_vw is a cRDCDbView
             Send ArmAction of oSCDeferTimer CI_SCRefresh
             /* The Start Center is a SURFACE too, and the only one that is not a board - which is the
                whole reason piLastSurface exists apart from piLastBoardView. Select Folders is reached
-               straight from here (open or copy a workspace that ends up with no folders selected) and
-               its crumb has to come back HERE, not to a board the user has not opened.
+               from here (the sidebar's "Source folders" row), and its crumb - back AND its "Done" forward step -
+               has to come back HERE, not to a board the user has not opened.
 
                Deliberately NOT stamping piLastBoardView: the Start Center is not a board, and
                claiming one would make the Editor's crumb and the Test Compile bar's guided gate

@@ -159,6 +159,8 @@ Object oDashboard_vw is a cRDCDbView
     // else made the pair hard to tell apart. The toolbar item carries the same caption.
     Set Label to "Guided Dashboard"
     Set Icon to "GuidedDashboard.ico"   // the toolbar button's picture - the sparkles (2026-10-04)
+    // This program has a guided dashboard: the engine's large-manual-run warning may point here (2026-12-03).
+    Set pbHasGuidedDashboard of ghoApplication to True
     Set pbAutoActivate to False
 
     /* AND the other way a view takes the screen without being asked: Request_Clear_All ends with
@@ -358,6 +360,12 @@ Object oDashboard_vw is a cRDCDbView
     // A per-name "Fix it..." narrows the call rewrite to THAT name (one-shot, set around the offer chain);
     // blank = the whole ambiguous set, as the report path has always run it.
     Property String psHoistOnlyName ""
+    /* A FIX THAT CHANGED SOURCE OWES A NEW CHECK (Nils 2026-12-03: "whenever there should be a new Check
+       cycle started, it would be good if that was made automatically when the OK button is clicked").
+       Set by ShowStaleFindingsNote - the close of every write-run - and by the closes that say the board is
+       stale without it. RunBoardAction starts the Check once the WHOLE action has returned: several fixes
+       go on to a second offer after their close, and a Check queued earlier would fire under that dialog. */
+    Property Boolean pbCheckOwed False
     // Where Convert to Get declined a call, as "<file>|<line>|<reason>". A count alone leaves the user
     // with a number and no way to walk the work; these become rows that open the editor at the line.
     // Kept on the view so the list survives the re-render that follows the run.
@@ -5355,8 +5363,8 @@ Object oDashboard_vw is a cRDCDbView
            It also names the risk the confirm raised, at the moment it can actually bite: a copy
            that was a deliberate fork fails on that next compile, not on the rename. */
         If (iLiveDone > 0) ;
-            Move (sMsg + "\n\nRun Check again now - it compiles against the installed files and " ;
-                + "rebuilds this board. Until you do, every finding on it still comes from the " ;
+            Move (sMsg + "\n\nWhen you click OK, Check runs again - it compiles against the installed files and " ;
+                + "rebuilds this board. Until then, every finding on it still comes from the " ;
                 + "compile that read the old copies, and a copy that was a deliberate fork will " ;
                 + "only fail on that next compile.") to sMsg
         // Only copies this build never read: the board describes a compile that did not involve
@@ -5448,7 +5456,10 @@ Object oDashboard_vw is a cRDCDbView
 
         Send _ShadowRetireResultMsg iDone iLiveDone iLeft iKept (&asFailed) (&asTwins) (&sMsg)
         Send FTInfoBox sMsg "Overriding copies renamed"
-        Send RefreshFindings
+        If (iLiveDone > 0) ;
+            Send ShowStaleFindingsNote
+        Else ;
+            Send RefreshFindings
     End_Procedure
 
     /* OFFER THE KEPT COPIES AGAIN - the reverse of the decision, so a verdict the board makes
@@ -5538,8 +5549,10 @@ Object oDashboard_vw is a cRDCDbView
         If (sWhy <> "") ;
             Send FTInfoBox ("Could not rename it back: " + sWhy) "Rename it back"
         Else ;
-            Send FTInfoBox (CS_LanguageSettingFile + " is back. Run Check now, so the next build compiles " ;
+            Send FTInfoBox (CS_LanguageSettingFile + " is back. When you click OK, Check runs again, so the build compiles " ;
                 + "DataFlex's own texts in " + sLanguage + ".") "Rename it back"
+        If (sWhy = "") ;
+            Set pbCheckOwed to True
         Send RefreshFindings
     End_Procedure
 
@@ -6471,6 +6484,7 @@ Object oDashboard_vw is a cRDCDbView
     Procedure ShowStaleFindingsNote
         Send RefreshTiles
         Send PushHtml of (oTile_Findings(oWebHost(Self))) (StaleFindingsNote(Self))
+        Set pbCheckOwed to True     // ...and a new Check follows by itself (RunBoardAction, 2026-12-03)
     End_Procedure
 
     /* THE CLEAR AT THE HEAD OF A CHECK - see CheckRunningNote for why.
@@ -6824,7 +6838,7 @@ Object oDashboard_vw is a cRDCDbView
             Move (sBody + (HelpParagraph("Each is kept only for the releases before DataFlex first provided that name; " + sVer ;
             + " and every release with the native one use the built-in. " + (BoldText("VERIFY")) ;
             + " the built-in behaves the same before relying on it - the note above each guard says which release the boundary is."))) to sBody
-            Move (sBody + ((HelpParagraph("Run " + (BoldText("Check")) + " again to see what the compiler makes of it - the guarded errors should be gone from the list.")))) to sBody
+            Move (sBody + ((HelpParagraph("When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it - the guarded errors should be gone from the list.")))) to sBody
         End
         Else Begin
             /* ALREADY GUARDED IS NOT "NOT FOUND" (Nils 2026-08-15: "I do not understand why this
@@ -6841,7 +6855,7 @@ Object oDashboard_vw is a cRDCDbView
             If (iAlready > 0) Begin
                 Move ((HelpParagraph((BoldHtml("Nothing to do " + CS_EmDash + " " + String(iAlready) + " declaration(s) are already version-guarded."))))) to sBody
                 Move (sBody + (HelpParagraph("DFRefactor wrapped them on an earlier run, so this one left them alone. The source is already in the state this action was going to put it in."))) to sBody
-                Move (sBody + (HelpParagraph("They are still listed because the compiler output these findings came from was produced " + (BoldText("before")) + " the guard was written. Run " + (BoldText("Check")) + " to recompile " + CS_EmDash + " they should drop off the list."))) to sBody
+                Move (sBody + (HelpParagraph("They are still listed because the compiler output these findings came from was produced " + (BoldText("before")) + " the guard was written. When you click OK, " + (BoldText("Check")) + " runs again " + CS_EmDash + " they should drop off the list."))) to sBody
             End
             Else If (Trim(sSkipWhy) <> "") Begin
                 /* THE CONVERTER KNOWS WHY IT STOPPED - ask it before guessing (2026-08-15).
@@ -6919,7 +6933,11 @@ Object oDashboard_vw is a cRDCDbView
         If (iDone = 0) Begin
             // Nothing changed, so the analysis is still valid: re-render just the LIST - not the whole
             // tile set, and without the source-changed notice - so the spent action repaints as inert.
+            // Already guarded by an earlier run: the rows are from before that guard, so a Check drops them
+            // (the message says so) - started when its OK is clicked (2026-12-03).
             Send RefreshFindings
+            If (iAlready > 0) ;
+                Set pbCheckOwed to True
             Procedure_Return
         End
         // Send, NOT Delegate: the close lives on THIS object, and Delegate starts looking at the PARENT -
@@ -6964,8 +6982,9 @@ Object oDashboard_vw is a cRDCDbView
             Send Activate_oDashboard_vw of (Client_Id(ghoCommandBars))
             Move ((HelpParagraph((BoldText("Nothing left to auto-fix."))))) to sBody
             Move (sBody + (HelpParagraph("None of the listed rows translate into a runnable auto-fix any more - typically because an earlier plan run already refactored them, so the list describes source that has since changed."))) to sBody
-            Move (sBody + ((HelpParagraph("Run " + (BoldText("Check")) + " again to see what the compiler makes of it. Anything that remains belongs to the Review or hand-migration bands - and once those are clear too, Tidy Up is the next stage.")))) to sBody
+            Move (sBody + ((HelpParagraph("When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it. Anything that remains belongs to the Review or hand-migration bands - and once those are clear too, Tidy Up is the next stage.")))) to sBody
             Get FTHtmlMessage "Run the refactoring plan" sBody "OK" "" to bDummy
+            Set pbCheckOwed to True
             Send PushHtml of (oTile_Findings(oWebHost(Self))) (TileCss(Self) + ((DivOpen("tnote")) + 'Nothing left to auto-fix in the last analysis ') + CS_EmDash + ((' run ' + (BoldText("Check")) + ' again to see current findings.') + CS_DivEnd))
             Procedure_Return
         End
@@ -6978,6 +6997,7 @@ Object oDashboard_vw is a cRDCDbView
         // replaced again - the lag Nils saw after closing the summary (2026-09-23).
         Send RefreshTilesKeepFindings False
         Send PushHtml of (oTile_Findings(oWebHost(Self))) (PlanRanFindingsNote(Self))
+        Set pbCheckOwed to True     // the plan changed source: the next Check starts by itself (2026-12-03)
     End_Procedure
 
     // A findings row's file cell opens the source in the editor at the row's first-occurrence line -
@@ -7034,7 +7054,7 @@ Object oDashboard_vw is a cRDCDbView
         If (iDone > 0) Begin
             Move ((HelpParagraph((BoldHtml("Version-guarded " + String(iDone) + " External_Function declaration(s)."))))) to sBody
             Move (sBody + (HelpParagraph("Each is kept for DataFlex " + sVer + " and older; newer builds use DataFlex's own declaration. " + (BoldText("VERIFY")) + " the entry points match - an ANSI (...A) binding vs DataFlex's wide (...W) one differs only where text buffers cross."))) to sBody
-            Move (sBody + ((HelpParagraph("Run " + (BoldText("Check")) + " again to see what the compiler makes of it - the guarded errors should be gone from the list.")))) to sBody
+            Move (sBody + ((HelpParagraph("When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it - the guarded errors should be gone from the list.")))) to sBody
         End
         Else Begin
             /* SAY WHICH ZERO IT WAS. This used to blame the install lookup for every zero-change
@@ -7212,7 +7232,7 @@ Object oDashboard_vw is a cRDCDbView
         If (iDone > 0) Begin
             Move ((HelpParagraph((BoldHtml("Version-guarded " + String(iDone) + " External_Function declaration(s)."))))) to sBody
             Move (sBody + (HelpParagraph("Each stays for releases older than DataFlex " + sTarget + "; from there on the file reads DataFlex's own declaration through a Use line. The run log names each declaration and the package it now comes from - " + (BoldText("VERIFY")) + " the call sites that pass text buffers."))) to sBody
-            Move (sBody + ((HelpParagraph("Run " + (BoldText("Check")) + " again to see what the compiler makes of it - the guarded errors should be gone from the list.")))) to sBody
+            Move (sBody + ((HelpParagraph("When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it - the guarded errors should be gone from the list.")))) to sBody
             Get FTHtmlMessage "Guard duplicate External_Function" sBody "OK" "" to bDummy
             Send ShowStaleFindingsNote
             Procedure_Return
@@ -7372,7 +7392,7 @@ Object oDashboard_vw is a cRDCDbView
     Function BoardIsStaleHtml Returns String
         String sBody
 
-        Move ((HelpParagraph("The source has changed, so the error list on the board is from " + (BoldText("before")) + " this run. Run " + (BoldText("Check")) + " to see what is actually left."))) to sBody
+        Move ((HelpParagraph("The source has changed, so the error list on the board is from " + (BoldText("before")) + " this run. When you click OK, " + (BoldText("Check")) + " runs again to see what is actually left."))) to sBody
         Move (sBody + (HelpParagraph("If errors do survive that, they are not calls this can reach. Two common reasons:"))) to sBody
         Move (sBody + (HelpParagraph(CS_Nbsp + CS_Nbsp + CS_Bullet + CS_Nbsp + ("the error is reported wherever a macro is USED, but the call itself sits once inside the macro, so one line causes many errors" + CS_Br) + CS_Nbsp + CS_Nbsp + CS_Bullet + CS_Nbsp + "the error is inside DataFlex's own packages, which are never changed"))) to sBody
         Move (sBody + ((HelpParagraph("Both are fixed at the declaration. Use " + (BoldText("Fix it...")) + " on the name, or " + (BoldText("Show the report")) + ", to see which ones disagree.")))) to sBody
@@ -7789,7 +7809,7 @@ Object oDashboard_vw is a cRDCDbView
         Get piRenamedGlobalCount of ghoFuncLib to iRenamed
         If (iRenamed > 0) Begin
             Move ((HelpParagraph((BoldHtml("Renamed " + String(iRenamed) + " line(s)")) + " - " + sName + " is now " + sNew + " at its declaration and every of-less call site in the scope."))) to sBody
-            Move (sBody + ((HelpParagraph("Run " + (BoldText("Check")) + " again to see what the compiler makes of it; any site the rename could not prove stays on the old name and will still be flagged.")))) to sBody
+            Move (sBody + ((HelpParagraph("When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it; any site the rename could not prove stays on the old name and will still be flagged.")))) to sBody
         End
         Else Begin
             Move ((HelpParagraph((BoldText("Nothing was renamed")) + " - no declaration or of-less call of " + sName + " was found in the scope."))) to sBody
@@ -7966,7 +7986,8 @@ Object oDashboard_vw is a cRDCDbView
             Function_Return False
         Get piAlignedDecls of ghoFuncLib to iAligned
         Move ((HelpParagraph((BoldHtml("Changed " + String(iAligned) + " declaration(s) of " + sPlain + " to " + sChosen + "."))))) to sBody
-        Move (sBody + ((HelpParagraph("Only the declaration line" + (If((iAligned = 1), "", "s")) + " changed - every call of " + sPlain + " is exactly as it was. Run " + (BoldText("Check")) + " again to see what the compiler makes of it.")))) to sBody
+        If (iAligned > 0) ;
+            Move (sBody + ((HelpParagraph("Only the declaration line" + (If((iAligned = 1), "", "s")) + " changed - every call of " + sPlain + " is exactly as it was. When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it.")))) to sBody
         Get FTHtmlMessage ("Align " + sPlain) sBody "OK" "" to bDummy
         If (iAligned = 0) ;
             Function_Return False
@@ -8105,7 +8126,7 @@ Object oDashboard_vw is a cRDCDbView
         Get piRenamedMethodCount of ghoFuncLib to iRenamed
         If (iRenamed > 0) Begin
             Move ((HelpParagraph((BoldHtml("Renamed " + String(iRenamed) + " line(s)")) + " - " + sPlain + " is now " + sNew + " at its declaration and its calls in " + String(SizeOfArray(asFiles)) + " file(s). The " + sMajor + " declarations keep the name."))) to sBody
-            Move (sBody + ((HelpParagraph("Run " + (BoldText("Check")) + " again to see what the compiler makes of it.")))) to sBody
+            Move (sBody + ((HelpParagraph("When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it.")))) to sBody
         End
         Else Begin
             Move ((HelpParagraph((BoldText("Nothing was renamed")) + " - no declaration or of-less call of " + sPlain + " was found in the file(s) listed."))) to sBody
@@ -8231,7 +8252,8 @@ Object oDashboard_vw is a cRDCDbView
         Get piAlignedDecls of ghoFuncLib to iAligned
         Move ((HelpParagraph((BoldHtml("Changed " + String(iAligned) + " declaration(s) of " + sPlain + " to " + sMajor + "."))))) to sBody
         // "No call site was touched" read as a puzzle (Nils 2026-09-04) - say what it meant.
-        Move (sBody + ((HelpParagraph("Only the declaration line" + (If((iAligned = 1), "", "s")) + " changed - every call of " + sPlain + " is exactly as it was. Run " + (BoldText("Check")) + " again to see what the compiler makes of it.")))) to sBody
+        If (iAligned > 0) ;
+            Move (sBody + ((HelpParagraph("Only the declaration line" + (If((iAligned = 1), "", "s")) + " changed - every call of " + sPlain + " is exactly as it was. When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it.")))) to sBody
         Get FTHtmlMessage ("Align " + sPlain + " to " + sMajor) sBody "OK" "" to bDummy
         // Same close as the rename: changed source -> the stale note, not a re-render of the old rows.
         If (iAligned > 0) ;
@@ -8332,7 +8354,7 @@ Object oDashboard_vw is a cRDCDbView
         Move ((HelpParagraph((BoldHtml("Renamed " + sPlain + " to " + sNew + " on " + String(iRenamed) + " line(s)."))))) to sBody
         If (SizeOfArray(asUnproven) > 0) ;
             Move (sBody + (HelpParagraph(String(SizeOfArray(asUnproven)) + " call site(s) were left alone because their receiver could not be typed from the source. They are on the " + (BoldText("Manual Changes")) + " tab - check each and rename it by hand if it targets one of the renamed classes."))) to sBody
-        Move (sBody + ((HelpParagraph("Run " + (BoldText("Check")) + " again to see what the compiler makes of it.")))) to sBody
+        Move (sBody + ((HelpParagraph("When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it.")))) to sBody
         Get FTHtmlMessage ("Rename " + sPlain) sBody "OK" "" to bDummy
         /* A RENAME THAT WROTE SOURCE INVALIDATES THE BOARD - the same close every other write-run has
            (Nils 2026-09-03, after VALUE: "The dashboard grid did not empty after the dialog was
@@ -8845,7 +8867,7 @@ Object oDashboard_vw is a cRDCDbView
         Get piRenamedClassCount of ghoFuncLib to iRenamed
         If (iRenamed > 0) Begin
             Move ((HelpParagraph((BoldHtml("Renamed " + String(iRenamed) + " reference(s)")) + " - " + sClass + " is now " + sNew + " at its Class line and at every is-a, RefClass and for-reference in the scope."))) to sBody
-            Move (sBody + ((HelpParagraph("Run " + (BoldText("Check")) + " again to see what the compiler makes of it.")))) to sBody
+            Move (sBody + ((HelpParagraph("When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it.")))) to sBody
         End
         Else Begin
             Move ((HelpParagraph((BoldText("Nothing was renamed")) + " - no Class line or reference of " + sClass + " was found in the scope."))) to sBody
@@ -8910,7 +8932,7 @@ Object oDashboard_vw is a cRDCDbView
         Get piRenamedGlobalCount of ghoFuncLib to iRenamed
         If (iRenamed > 0) Begin
             Move ((HelpParagraph((BoldHtml("Renamed " + String(iRenamed) + " line(s)")) + " - the calls now read " + sNew + "."))) to sBody
-            Move (sBody + ((HelpParagraph("Run " + (BoldText("Check")) + " again to see what the compiler makes of it; a call the rename could not prove stays on the old name and will still be flagged.")))) to sBody
+            Move (sBody + ((HelpParagraph("When you click OK, " + (BoldText("Check")) + " runs again to see what the compiler makes of it; a call the rename could not prove stays on the old name and will still be flagged.")))) to sBody
         End
         Else Begin
             Move ((HelpParagraph((BoldText("Nothing was renamed")) + " - no of-less call of " + sOld + " was found in the file(s) the compiler named."))) to sBody
@@ -8963,7 +8985,7 @@ Object oDashboard_vw is a cRDCDbView
         Get piObjCallsConverted of ghoFuncLib to iConverted
         If (iConverted > 0) Begin
             Move ((HelpParagraph((BoldHtml("Rewrote " + String(iConverted) + " call(s) as Get statements."))))) to sBody
-            Move (sBody + ((HelpParagraph("The source has changed, so the error list on the board is from " + (BoldText("before")) + " this run. Run " + (BoldText("Check")) + " to see what is actually left; any call this could not reach carries a //TODO comment on its own line.")))) to sBody
+            Move (sBody + ((HelpParagraph("The source has changed, so the error list on the board is from " + (BoldText("before")) + " this run. When you click OK, " + (BoldText("Check")) + " runs again to see what is actually left; any call this could not reach carries a //TODO comment on its own line.")))) to sBody
         End
         Else Begin
             Move ((HelpParagraph((BoldText("Nothing was rewritten")) + " - no " + (BoldHtml("Move (" + sName + "(Self, " + CS_Ellipsis + ")) to &lt;dest&gt;")) + " line was found in the file(s) the compiler named."))) to sBody
@@ -9027,7 +9049,7 @@ Object oDashboard_vw is a cRDCDbView
         Get piSurplusArgsDropped of ghoFuncLib to iDone
         If (iDone > 0) Begin
             Move ((HelpParagraph((BoldHtml("Trimmed " + String(iDone) + " call" + (If((iDone = 1), "", "s")) + " of " + sName + " in " + sLeaf + "."))))) to sBody
-            Move (sBody + (HelpParagraph("The source has changed, so the error list on the board is from " + (BoldText("before")) + " this run. Run " + (BoldText("Check")) + " to see what is actually left."))) to sBody
+            Move (sBody + (HelpParagraph("The source has changed, so the error list on the board is from " + (BoldText("before")) + " this run. When you click OK, " + (BoldText("Check")) + " runs again to see what is actually left."))) to sBody
         End
         Else Begin
             Move ((HelpParagraph((BoldText("Nothing was changed")) + " - no " + sName + "(Self, " + CS_Ellipsis + ") call in " + sLeaf + " passes more than " + String(iKeep) + " argument" + sPlural + " on a single line."))) to sBody
@@ -9208,6 +9230,7 @@ Object oDashboard_vw is a cRDCDbView
     Procedure RunBoardAction Integer iAction
         Boolean bDone
 
+        Set pbCheckOwed to False
         Get _RunCheckAction iAction to bDone
         If (bDone = False) ;
             Get _RunRemedyAction iAction to bDone
@@ -9215,6 +9238,12 @@ Object oDashboard_vw is a cRDCDbView
             Get _RunHousekeepingAction iAction to bDone
         If (bDone = False) ;
             Send _RunNavigationAction iAction
+        // The new Check a fix that changed source owes (pbCheckOwed), now that every dialog the action
+        // opened has closed - on the timer's next tick, like every Check.
+        If (pbCheckOwed(Self)) Begin
+            Set pbCheckOwed to False
+            Send ArmAction of oChkDeferTimer CI_ChkRunCheck
+        End
     End_Procedure
 
     // The Check lifecycle: the repaints, the Check itself, the render that follows it, the saved-Check restore.

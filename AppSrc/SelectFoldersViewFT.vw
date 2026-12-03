@@ -295,10 +295,12 @@ Object oSelectFoldersView is a cRDCDbView
 
             /* THE WORKSPACE CRUMB - the way back to the Start Center (Nils 2026-08-06).
 
-               This view can now be reached WITHOUT asking for it: opening or copying a workspace
-               that ends up with no folders selected sends the user straight here. Its only forward
-               exit is Continue, which goes to Select Functions - the MANUAL wizard - so someone
-               heading for the guided lane had no route back at all except the toolbar.
+               Reached from the Start Center and from the three boards. Until 2026-12-03 a workspace
+               load that left no folders selected also sent the user here unasked, and the only forward
+               step went on to Select Functions - the MANUAL function list - so a new user who had only
+               opened a workspace was walked into ticking functions by hand. Both are gone: the Start
+               Center no longer jumps here, and the forward step depends on where the user came from
+               (CrumbBarHtml).
 
                Same shared builder the two boards paint, so all three name the workspace and offer
                the way out identically. It spans all 91 columns deliberately: it is row 0, the whole
@@ -331,17 +333,30 @@ Object oSelectFoldersView is a cRDCDbView
                breadcrumb rather than a link and a command sharing a strip. (It read "Continue"
                until now - say the word and the caption comes back; only this one string changes.)
 
-               IT IS ABSENT WITH NO FOLDERS SELECTED - the derived rule from before, unchanged: the
-               Start Center sends the user here on exactly that condition, so the zero is the
-               signal, and Select Functions' Run refuses to start without folders anyway. Tick one
-               and the step appears. */
+               WHERE FORWARD GOES DEPENDS ON WHERE THE USER CAME FROM (Nils 2026-12-03, after two user
+               reports of a first session that ran hand-ticked functions over an original workspace).
+               piLastSurface says where, as it does for the crumb's root:
+
+                 - the MANUAL dashboard: Select Functions, as before - and absent with no folders
+                   selected, since Select Functions' Run refuses to start without folders anyway;
+                 - the Start Center or a guided board: "Done", back to where they came from (the ids
+                   the root already routes). Choosing folders there is a setting of the workspace, not
+                   the first step of a manual run, and zero selected is a legitimate state - the guided
+                   Check reads it as every source folder - so "Done" is always there. */
             Function CrumbBarHtml Returns String
                 String sHtml sTail
-                Integer iSel
+                Integer iSel iSurface
                 Get TotalSelectedFolders of (phoFolderSelHeaDD(ghoApplication)) to iSel
+                Get piLastSurface of ghoApplication to iSurface
                 Move "" to sTail
-                If (iSel > 0) ;
-                    Move ((ClickableHtml("span", "dash-crumb-fwd", "continue", "", ('Select Functions' + (DashIcon(CS_GlyphChevron))), "On to Select Functions, where the refactoring run is started."))) to sTail
+                If (iSurface = eBoardManual) Begin
+                    If (iSel > 0) ;
+                        Move ((ClickableHtml("span", "dash-crumb-fwd", "continue", "", ('Select Functions' + (DashIcon(CS_GlyphChevron))), "On to Select Functions, where the refactoring run is started."))) to sTail
+                End
+                Else If (iSurface = eSurfaceStartCenter) ;
+                    Move ((ClickableHtml("span", "dash-crumb-fwd", "startcenter", "", ((DashIcon(CS_GlyphCheck)) + 'Done'), "Back to the Start Center. The folders you selected are kept with the workspace."))) to sTail
+                Else ;
+                    Move ((ClickableHtml("span", "dash-crumb-fwd", "crumbroot", "", ((DashIcon(CS_GlyphCheck)) + 'Done'), "Back to the dashboard you came from. The folders you selected are kept with the workspace."))) to sTail
                 // ...SURFACE-rooted (Nils 2026-08-09): this view is reached from the Start Center AND
                 // from any of the three boards, so "back" is wherever the user stepped in from.
                 Get WorkspaceCrumbSurfaceTailHtml of ghoTileMarkup sTail to sHtml
@@ -403,6 +418,11 @@ Object oSelectFoldersView is a cRDCDbView
                         // activate the editor on this run.
                         Set pbWorkspaceMode of ghoApplication to True
                         Send Activate_oSelectFunctionsView of (Client_Id(phoMainPanel(ghoApplication)))
+                        // ...and a RUN-flow entry: the list must not keep a read-only catalog look left
+                        // over from a Function-library link (2026-12-03). By handle - that view is
+                        // compiled after this one.
+                        If (phoFunctionView(ghoApplication) <> 0) ;
+                            Send SetBrowseMode of (phoFunctionView(ghoApplication)) False
                     End
                 End_Procedure
             End_Object
