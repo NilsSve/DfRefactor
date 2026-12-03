@@ -51,12 +51,21 @@ When you move a workspace to a newer DataFlex version, old code ends up in one o
 * **It compiles, but with warnings.** A warning in this release is often an error in the next one.
 * **It compiles without any messages.** The code is obsolete, but the compiler never points to it. DFRefactor finds it by scanning the source code directly (**Analyze Source**).
 
-You work in one of two ways, and can switch at any time:
+You work on one of two dashboards, and can switch at any time:
 
-* **Guided refactor** — one **Check** compiles your program with the compiler of the version you are moving to and scans the source code. It shows one list of findings, sorted by how serious they are. You approve a plan, and the plan is run. Each round is recorded, so you can see the number of findings go down.
-* **Manual refactor** — you select the folders and the functions yourself, and run them.
+* **Guided dashboard** (recommended) — one **Check** compiles your program with the compiler of the version you are moving to and scans the source code. It shows one list of findings, sorted by how serious they are. You approve a plan, and the plan is run. When you click OK on the run's summary, the next Check starts by itself. Each round is recorded, so you can see the number of findings go down.
+* **Manual dashboard** — for experienced users. You select the files or folders and the refactoring functions yourself, and run them. Nothing is compiled or analyzed first, so choose a few functions at a time.
 
 Nothing is changed without your approval: the plan shows every file each function will change, **Read Only** reports what *would* change without changing anything, and every changed file is backed up first. **Compare Source** shows the differences, and **Revert** restores the originals.
+
+### The Start Center
+
+DFRefactor opens on the **Start Center**. Its four numbered steps take you to a first run:
+
+1. **Watch DFRefactor in action** — a walkthrough of a full session, 95 seconds, in your browser.
+2. **Target DataFlex version** — choose the compiler of the version you are moving to. The version is read from it.
+3. **Make a workspace copy** — DFRefactor changes source files, so you work on a copy. The original stays as it is, and you can continue to develop in it. In the **Recent** list, the copies DFRefactor made are marked, so you open the right one.
+4. **Ready to start** — choose the guided or the manual dashboard.
 
 ---
 
@@ -86,7 +95,7 @@ The workspace contains these programs:
 
 | Program | What it is |
 |---|---|
-| **DFRefactorFT.src** | **DFRefactor** — the application, with the FlexTron interface: the Start Center, the guided Check, the dashboard and the Modernization Analyzer. This is the program you work with. |
+| **DFRefactorFT.src** | **DFRefactor** — the application, with the FlexTron interface: the Start Center, the guided and the manual dashboard, and the Modernization Analyzer. This is the program you work with. |
 | **TestBench.src** | A tool for developing and testing your own refactoring functions. It runs a function on a test file (`AppSrc\LegacyCode.pkg`) and shows the code before and after the change side by side. It also contains the JSON Export/Import feature for sharing functions. |
 | **UnitTests.src** | The unit tests for DFRefactor's function library — about 3,300 of them. Add tests for every new refactoring function. |
 | **DFRefactor.src** | The classic interface of DFRefactor, still included. |
