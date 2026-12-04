@@ -162,7 +162,7 @@
        "0 file(s) Refactored", and not one run note). A .src handed in with no menu is a program
        with no menu, and stays quiet. */
     Function _CJConvertOneProgram String sFile Boolean bBackupFirst Returns Integer
-        String sLeaf sFirst sOmitted sDecline sKept
+        String sLeaf sFirst sOmitted sDecline sKept sFurther
         Integer iItems iProcs iShipped
 
         Move (ExtractFileName(sFile)) to sLeaf
@@ -172,8 +172,11 @@
             Move "" to sOmitted
             If (iShipped > 0) ;
                 Move (" " + String(iShipped) + " line(s) of the shipped *_PM.inc fragments' own code (their OnInitMenu shadowing, #warning) were omitted - the cCJ* items carry that behaviour.") to sOmitted
+            Move "" to sFurther
+            If (pbCJFurtherMenuLeft(ghoFuncLib) = True) ;
+                Move " Another legacy menu in it is still in use and was not converted: the program has a CodeJock menu bar now, and a second one would show the menu twice. Decide which menu the program needs and remove the other one by hand." to sFurther
             If (ghoStatusLog <> 0) ;
-                Send AddRunNote "ChangeDFCreateMenuToCodeJock" (sLeaf + ": " + String(iItems) + " menu item(s) -> CodeJock command bars." + sOmitted)
+                Send AddRunNote "ChangeDFCreateMenuToCodeJock" (sLeaf + ": " + String(iItems) + " menu item(s) -> CodeJock command bars." + sOmitted + sFurther)
             Function_Return 1
         End
         If (pbCJEmptyMenu(ghoFuncLib) = True) Begin
@@ -220,9 +223,9 @@
         Converts the legacy DFCreate_Menu / On_Item pull-down menus to a CodeJock menu bar.
         Standard DEO menu items become the cCJ* classes that come with DataFlex, with their own translated captions. The program's own items become cCJMenuItem objects whose OnExecute sends the same message.
         Menu files included with #INCLUDE are copied into the program, from the program's folder or from the Pkg folder of the target DataFlex installation (File_pm.inc, Navi_pm.inc ...). If you select a menu file itself (a .mn or .mnu file, or an .inc or .pkg file with a pull-down menu), the program that includes it is converted; the menu file is never changed.
-        A pull-down menu's OnInitMenu becomes the menu's OnPopupInit: Shadow_State Item N becomes the opposite of pbEnabled of the Nth item, Select_State becomes pbChecked, and the rest is copied as it is. A separator, or an item number that is not a fixed number, is left with a TODO line. An included file that contains only methods stays an #Include inside the menu bar object.
+        A pull-down menu's OnInitMenu becomes the menu's OnPopupInit: Shadow_State Item N becomes the opposite of pbEnabled of the Nth item, Select_State becomes pbChecked, and the rest is copied, with the old operators eq, ne, lt, le, gt and ge changed to =, <>, <, <=, > and >=. A separator, or an item number that is not a fixed number, is left with a TODO line. An included file that contains only methods stays an #Include inside the menu bar object.
         The legacy menu is commented out, never deleted; an empty menu does not get a menu bar. The function finds where to add the menu bar itself (an existing cCJCommandBarSystem, or else the client area), so it can run before or after the conversion of the application window, and running it a second time changes nothing.
-        Not converted: a program whose menu contains other procedures or functions of its own is left unchanged and named in the run notes. A menu file that no program includes is reported, not converted. Shortcut key texts are kept as comments, not set up as shortcut keys.
+        Not converted: a program whose menu contains other procedures or functions of its own, or that already has a CodeJock menu bar, is left unchanged and named in the run notes. A menu file that no program includes is reported, not converted. Shortcut key texts are kept as comments, not set up as shortcut keys.
         { MethodType = eOtherFunctionAll }
         { FnGroup = Modernization }
         { SummaryText = Refactored: DFCreate_Menu -> CodeJock command bars }
