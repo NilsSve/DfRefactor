@@ -441,15 +441,14 @@
     { Published = True }
     { Description = """
         Converts legacy DbGrid objects to a CodeJock grid class, with one column object for each column.
-        The function's parameter is 'OldGridClass,NewGridClass[,NewColumnClass]'. When it is empty, only DbGrid objects are converted, to cDbCJGrid and cDbCJGridColumn, and objects of workspace subclasses are not changed.
-        For each DbGrid object found, only the code of that object is changed, never the rest of the file:
+        The function's parameter is 'OldGridClass,NewGridClass[,NewColumnClass]'. When it is empty, plain DbGrid objects become cDbCJGrid objects.
+        Only the code of each DbGrid object is changed, never the rest of the file:
         - The class is changed to the new grid class.
-        - The Begin_Row / Entry_Item list becomes one column object for each column.
-        - Set Form_Width Item N to W becomes Set piWidth to W on each column.
-        - Set Header_Label Item N to "L" becomes Set psCaption to "L" on each column.
-        - Grid properties that only the legacy grid has are removed: Main_File, Wrap_State, peResizeColumn and psColumnsID.
+        - Each Begin_Row / Entry_Item column becomes a column object, with Form_Width as piWidth and Header_Label as psCaption.
+        - Known properties get their CodeJock names, e.g. Floating_Menu_Object becomes phoContextMenu and peGridLineColor becomes piGridLineColor. Main_File is commented out, Wrap_State and psColumnsID removed.
+        - Legacy-only methods are commented out under a TODO; for Child_Entering it names OnPostEntering. Select_Count lines get a TODO too.
         - The standard Entry_Display procedure is removed.
-        - Everything else (other Set lines, objects inside the grid) is kept unchanged.
+        - Everything else is kept unchanged.
         { MethodType = eOtherFunctionAll }
         { FnGroup = Modernization }
         { ModRecipe = 4537 | class: DBGRID | AutoFix }
@@ -513,11 +512,10 @@
     { Description = """
         Converts legacy dbList selection lists to cDbCJGridPromptList prompt lists.
         The function's parameter is 'OldListClass,NewGridClass[,NewColumnClass]'. When it is empty, only dbList objects are converted, to cDbCJGridPromptList and cDbCJGridColumn, and objects of workspace subclasses are not changed.
-        For each dbList object found, only the code of that object is changed, never the rest of the file:
+        Only the code of each dbList object is changed, never the rest of the file:
         - The class is changed to the new prompt-list class.
-        - The Begin_Row / Entry_Item list becomes one column object for each column.
-        - Set Form_Width Item N to W becomes Set piWidth to W on each column.
-        - Set Header_Label Item N to "L" becomes Set psCaption to "L" on each column.
+        - Each Begin_Row / Entry_Item column becomes a column object, with Form_Width as piWidth and Header_Label as psCaption.
+        - Other properties and methods are converted as in RefactorDbGridTocDbCJGrid.
         - A TODO comment is added once, saying that the object that opens the list needs a Prompt_Callback procedure (the peUpdateMode pattern).
         - The dbModalPanel around the list, and the object that opens it, are not changed.
         { MethodType = eOtherFunctionAll }
@@ -571,19 +569,19 @@
           Set CurrentCellColor        ->  Set piFocusCellBackColor
           Set CurrentRowTextColor     ->  Set piHighlightForeColor
           Set CurrentCellTextColor    ->  Set piFocusCellForeColor
+          Set Floating_Menu_Object    ->  Set phoContextMenu (the rows' right-click menu)
+          Set peGridLineColor         ->  Set piGridLineColor
     */
     { Published = True }
     { Description = """
         Converts legacy Grid objects that are not connected to a database to a CodeJock grid class.
-        For each Grid object found in the selected files, only the code of that object is changed, never the rest of the file:
-        - Known properties are changed to their cCJGrid equivalents, and the class is changed to the new grid class.
+        Only the code of each Grid object is changed, never the rest of the file:
+        - Known properties get their cCJGrid names, e.g. Floating_Menu_Object becomes phoContextMenu and peGridLineColor becomes piGridLineColor, and the class is changed to the new grid class.
         - Grid properties that only the legacy grid has are removed: Wrap_State, peResizeColumn and psColumnsID.
         - The Entry_Display procedure is commented out. Colour settings found in it are converted and placed above the commented-out procedure.
-        - Methods that only the legacy grid has are commented out, with a TODO comment.
+        - Legacy-only methods are commented out under a TODO; for Child_Entering it names OnPostEntering. Select_Count lines get a TODO too.
         - The columns oCol1..oColN are created from the object's own Set Form_Width and Set Header_Label lines. A grid without columns, which fills itself, is not changed, and a note says so.
-        The function's parameter is a list of 2 or 3 class names, separated by commas: OldGridClass,NewGridClass[,NewGridColumnClass]
-        Example: "cMyGrid,cCJGrid,cCJGridColumn"
-        When the parameter is empty, plain Grid objects are converted to the standard DataFlex classes cCJGrid and cCJGridColumn, and objects of workspace Grid subclasses are not changed.
+        The function's parameter is 'OldGridClass,NewGridClass[,NewGridColumnClass]'. When it is empty, plain Grid objects are converted to cCJGrid and cCJGridColumn, and objects of workspace Grid subclasses are not changed.
         { MethodType = eOtherFunctionAll }
         { FnGroup = Modernization }
         { ModRecipe = 4537 | class: GRID | AutoFix }
@@ -633,6 +631,7 @@
         Converts a legacy List (a list of items in one column) to a cCJGrid object, with one cCJGridColumn whose header is hidden.
         A method that fills the list with Send Add_Item keeps its name and parameters, because other objects call it, and each Add_Item in it becomes a row of the grid's data. A fixed Item_List / On_Item block becomes a LoadData procedure, which is called when the grid is activated.
         Event procedures of the object itself, such as OnChange and Mouse_Up, are kept.
+        Other properties and methods are converted as in RefactorGridToCJGrid, e.g. Floating_Menu_Object becomes phoContextMenu.
         The function's parameter is a list of 2 or 3 class names, separated by commas: OldListClass,NewGridClass[,NewGridColumnClass]
         When the parameter is empty, plain List objects are converted to the standard cCJGrid and cCJGridColumn, and objects of workspace List subclasses are not changed.
         { MethodType = eOtherFunctionAll }
