@@ -82,15 +82,21 @@ Object oSelectFoldersView is a cRDCDbView
             End
         End_Procedure
 
-        // FT: nudge the dashboard's "Selected" tile whenever the folder selection changes. Every tick AND
-        // every Select All/None/Invert flows through here (the grid does a per-row Request_Save), so this
-        // single chokepoint covers them all. The nudge only arms the dashboard's coalescing timer, so a bulk
-        // select collapses into one tile refresh. No-op unless the FT dashboard view is loaded.
+        // FT: nudge the dashboard's "Selected" tile whenever the folder selection changes. Every single tick
+        // flows through here (the grid's Request_Save). The nudge only arms the dashboard's coalescing timer.
+        // No-op unless the FT dashboard view is loaded.
         Procedure Update
             Forward Send Update
             Broadcast Send RequestTileRefresh of (Client_Id(phoMainPanel(ghoApplication)))
             // ...and this view's own Continue button, which appears/disappears with the selection
-            // count. Same chokepoint, same reason: every tick and every Select All row lands here.
+            // count. Same chokepoint, same reason.
+            Delegate Send ArmContinueRefresh
+        End_Procedure
+
+        // Select All / None / Invert write the rows in one go (BulkSelectFolders) and never pass through
+        // Update: the same two nudges, once.
+        Procedure OnBulkSelectionChanged
+            Broadcast Send RequestTileRefresh of (Client_Id(phoMainPanel(ghoApplication)))
             Delegate Send ArmContinueRefresh
         End_Procedure
 
@@ -99,11 +105,11 @@ Object oSelectFoldersView is a cRDCDbView
     Set Main_DD to oFolderSelDtl_DD
     Set Server to oFolderSelDtl_DD
                                     
-    /* Coalesces the Continue button's repaint. A Select All is one Request_Save PER ROW, and each
-       one reaches oFolderSelDtl_DD.Update - so without this a 40-folder workspace would push 40
-       WebView2 updates for a control that can only be in two states. The 1ms one-shot collapses the
-       burst into a single paint, the same idiom as SelectFunctionsFT's oRunBtnDeferTimer and the
-       boards' own deferred refreshes.
+    /* Coalesces the Continue button's repaint: quick ticks in a row, each one reaching
+       oFolderSelDtl_DD.Update, would push one WebView2 update apiece for a control that can only be in
+       two states. The 1ms one-shot collapses the burst into a single paint, the same idiom as
+       SelectFunctionsFT's oRunBtnDeferTimer and the boards' own deferred refreshes. (Select All / None /
+       Invert arm it once, from oFolderSelDtl_DD.OnBulkSelectionChanged.)
 
        ArmContinueRefresh sits on the VIEW so the DD can reach it with a plain Delegate (its parent
        chain ends here), rather than needing a global handle. */
@@ -227,6 +233,47 @@ Object oSelectFoldersView is a cRDCDbView
                     Get SelectedFolders of (Server(Self)) to asFolders
                     Set pasSelectedFolders of ghoApplication to asFolders
                 End
+            End_Procedure
+
+            /* SELECT ALL / NONE / INVERT: THE DD DOES IT (2026-12-04). The class saved the rows one by one
+               through the DD, and each find and save ran the Refresh override above - seconds for a few
+               hundred folders. cFolderSelDtlDataDictionary's BulkSelectFolders now walks the rows itself and
+               writes the changed ticks and the header's count in one transaction. Here only the grid's part:
+               an edit still open on the current row is saved first (the DD's walk would overwrite it), and
+               the rows are loaded again once - which runs the Refresh override once. */
+            Procedure Set SelectItems Integer iState
+                Integer eMode iChanged iRow
+                Handle hoDataSource
+
+                Case Begin
+                    Case (iState = cx_DbSelect_All)
+                        Move eBulkSelectAll to eMode
+                        Case Break
+                    Case (iState = cx_DbSelect_None)
+                        Move eBulkSelectNone to eMode
+                        Case Break
+                    Case (iState = cx_DbSelect_Invert)
+                        Move eBulkSelectInvert to eMode
+                        Case Break
+                    Case Else
+                        Procedure_Return
+                Case End
+
+                Move False to Err
+                Send Request_Save
+                If (Err) ;
+                    Procedure_Return
+                Get BulkSelectFolders of oFolderSelDtl_DD eMode to iChanged
+                If (iChanged = 0) ;
+                    Procedure_Return
+                // The rows again from the table, around the row the user is on.
+                Get phoDataSource to hoDataSource
+                Get piSelectedRow of hoDataSource to iRow
+                If (iRow < 0) ;
+                    Move 0 to iRow
+                Send SelectRow of hoDataSource iRow True
+                Send RefreshDataFromSelectedRow
+                Send DoSetCheckboxFooterText
             End_Procedure
             
             // The Functions.Function_Name column is a cDbCJGridColumnSuggestion

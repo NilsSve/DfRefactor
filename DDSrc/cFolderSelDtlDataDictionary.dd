@@ -1,5 +1,6 @@
 ﻿Use DataDict.pkg
 Use vWin32fh.pkg
+Use RefactorConstants.h.pkg   // eBulkSelectAll / None / Invert
 
 Open FolderSelHea
 Open FolderSelDtl
@@ -234,6 +235,97 @@ Class cFolderSelDtlDataDictionary is a DataDictionary
         If (iNewly > 0) ;
             Send ManuallyUpdateHeaderCounter iParentID iNewly
         Function_Return iNewly
+    End_Function
+
+    // Sent once after BulkSelectFolders changed ticks, when the rows and the header's count are written: the
+    // place to tell whatever shows them. Nothing here.
+    Procedure OnBulkSelectionChanged
+    End_Procedure
+
+    /* SELECT ALL / NONE / INVERT IN ONE GO (2026-12-04, the folder twin of the Functions DD's
+       BulkSelectFunctions).
+
+       The grid class (cRDCDbCJGrid.Set SelectItems) saved the rows one by one through this DD: per row a find
+       and a locked save of the row and its header (AdjustSelected), and each of those made the folder grid's
+       Refresh override list every ticked folder again (SelectedFolders, a walk of all the header's rows) - in
+       FlexTron also one broadcast to the main panel per row. Measured on a copy of the tables, 449 folders:
+       about 0.15 s of saves and 5.1 s of re-listing, before the grid's own work per row.
+
+       The rows are this DD's own: its header's FolderSelDtl records that its constraints let through
+       (Validate_Constraints). eBulkSelectAll ticks them, eBulkSelectNone unticks them, eBulkSelectInvert turns
+       each over. Only the rows whose tick changes are written, all in ONE transaction, and only the bSelected
+       field; in the same transaction the header's TotalSelected is set to the number of its rows ticked -
+       counted, not added up. The DD's own row is read again, and OnBulkSelectionChanged is sent once. Returns
+       the number of rows changed.
+
+       Nothing is done while the DD holds a change not saved yet - the walk would overwrite it. The grid saves
+       its row before it calls. */
+    Function BulkSelectFolders Integer eMode Returns Integer
+        Integer iFile iHeaderID iChanged iTicked
+        Boolean bIn bOld bNew bOk
+        RowID riCurrent
+
+        If (Should_Save(Self)) ;
+            Function_Return 0
+        Get File_Field_Current_Value File_Field FolderSelHea.ID to iHeaderID
+        If (iHeaderID = 0) ;
+            Function_Return 0
+        Send Rebuild_Constraints
+        Get Main_File    to iFile
+        Get CurrentRowId to riCurrent
+
+        Lock
+            Clear FolderSelDtl
+            Move iHeaderID to FolderSelDtl.FolderSelHeaID
+            Find ge FolderSelDtl by Index.1
+            While (Found and FolderSelDtl.FolderSelHeaID = iHeaderID)
+                Move FolderSelDtl.bSelected to bOld
+                Move bOld to bNew
+                Get Validate_Constraints to bIn
+                If (bIn = True) Begin
+                    Case Begin
+                        Case (eMode = eBulkSelectAll)
+                            Move True to bNew
+                            Case Break
+                        Case (eMode = eBulkSelectNone)
+                            Move False to bNew
+                            Case Break
+                        Case (eMode = eBulkSelectInvert)
+                            Move (not(bOld)) to bNew
+                            Case Break
+                    Case End
+                    If (bNew <> bOld) Begin
+                        Move bNew to FolderSelDtl.bSelected
+                        SaveRecord FolderSelDtl
+                        Increment iChanged
+                    End
+                End
+                If (bNew = True) ;
+                    Increment iTicked
+                Find gt FolderSelDtl by Index.1
+            Loop
+
+            // The header's count, in the same transaction: the header is read again here, under the lock,
+            // before it is written. (Its buffer is the server DD's; the walk left it alone - a plain Find of a
+            // row does not relate.) Written only when ticks changed.
+            Clear FolderSelHea
+            Move iHeaderID to FolderSelHea.ID
+            Find eq FolderSelHea.ID
+            If (Found and iChanged > 0) Begin
+                Move iTicked to FolderSelHea.TotalSelected
+                SaveRecord FolderSelHea
+            End
+        Unlock
+
+        // The buffer holds the last row walked: the DD's own row goes back in, with its new tick.
+        If (IsNullRowId(riCurrent)) ;
+            Clear FolderSelDtl
+        Else ;
+            Get ReadByRowIdEx iFile riCurrent to bOk
+
+        If (iChanged > 0) ;
+            Send OnBulkSelectionChanged
+        Function_Return iChanged
     End_Function
 
 End_Class
