@@ -447,7 +447,7 @@
         - Each Begin_Row / Entry_Item column becomes a column object, with Form_Width as piWidth and Header_Label as psCaption.
         - Known properties get their CodeJock names, e.g. Floating_Menu_Object becomes phoContextMenu and peGridLineColor becomes piGridLineColor. Main_File is commented out, Wrap_State and psColumnsID removed.
         - Legacy-only methods are commented out under a TODO; for Child_Entering it names OnPostEntering. Select_Count lines get a TODO too.
-        - The standard Entry_Display procedure is removed.
+        - The Entry_Display procedure is commented out.
         - Everything else is kept unchanged.
         { MethodType = eOtherFunctionAll }
         { FnGroup = Modernization }
