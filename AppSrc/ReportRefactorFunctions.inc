@@ -959,7 +959,7 @@
     { Published = True }
     { Description = """
         Reports only. Makes no changes to the source code.
-        Lists what a DataFlex character-mode program contains that has no equivalent in DataFlex 26: screen images (/name ... /*), screen and keyboard commands (Page, Accept, Entry, Gotoxy ...), user interface objects (Entry_Form, Entry_List, Menu, Query ...) and Keyproc handlers, for each file, with totals.
+        Lists what a DataFlex character-mode program contains that has no equivalent in DataFlex 26: screen images (/name ... /*), screen and keyboard commands (Page, Accept, Entry, Gotoxy ...), user interface objects (Entry_Form, Entry_List, Menu, Query ...) and Keyproc handlers, and the old Enter and Report loops, for each file, with totals.
         Those parts must be rewritten by hand; the rest of the code can be modernized with DFRefactor.
         The results are written to a log file; open it with Tools > Logs > Other Log Files.
         { MethodType = eReportFunctionAll }
@@ -996,6 +996,10 @@
         Writeln channel iCh "                   -> become dbView, dbForm and dbGrid objects, and CodeJock menus"
         Writeln channel iCh "  KEYPROC          keyboard handlers"
         Writeln channel iCh "                   -> become OnKey / On_Key procedures on the object"
+        Writeln channel iCh "  SECTIONS         Enter ... EnterEnd, EnterGroup ... EndGroup and Report ... ReportEnd:"
+        Writeln channel iCh "                   the old data-entry and report loops (DataFlex 26 has them only in"
+        Writeln channel iCh "                   OldFMACCommands.pkg, and advises against it)"
+        Writeln channel iCh "                   -> an entry loop becomes a dbView with Data Dictionaries; a report, a report view"
         Writeln channel iCh "The counts below show how much of this program has to be rewritten by hand. Everything else -"
         Writeln channel iCh "Chain, Status, If-Not, Insert, Gosub, indicators, old comparison words - this tool changes for you."
         Writeln channel iCh ""
@@ -1021,7 +1025,7 @@
         Loop
 
         Set pCharModeInventory to Inv
-        Send _ReportFinish iCh sLogFile iTotal bCancel bPanel (" site(s) in " + String(Inv.iFiles) + " file(s): " + String(Inv.iImages) + " image(s), " + String(Inv.iScreenCmds) + " screen / keyboard command(s), " + String(Inv.iUiObjects) + " UI object(s), " + String(Inv.iKeyprocs) + " Keyproc handler(s).")
+        Send _ReportFinish iCh sLogFile iTotal bCancel bPanel (" site(s) in " + String(Inv.iFiles) + " file(s): " + String(Inv.iImages) + " image(s), " + String(Inv.iScreenCmds) + " screen / keyboard command(s), " + String(Inv.iUiObjects) + " UI object(s), " + String(Inv.iKeyprocs) + " Keyproc handler(s), " + String(Inv.iSections) + " Enter/Report section(s).")
         Function_Return iTotal
     End_Function
 
