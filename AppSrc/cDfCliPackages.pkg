@@ -396,15 +396,14 @@ End_Function
     below still passes CI_GitLsRemoteTimeoutSecs, so the Libraries dialog and every other caller
     are untouched. Same shape as rfReadEncodedFileLines / rfWriteEncodedFileFromStringArrayEx -
     an Ex form carries the new argument and the old name keeps the old default. */
-Function GitRemoteHeadEx Global String sUrl Integer iTimeoutSecs Returns String
-    String[] asOut
+/*  (Its body is GitHeadFromLsRemote's since 2026-12-05 - the reading half, split out so the parallel scan,
+    GitLsRemoteParallel, reads its answers the same way; GitRemoteHeadEx itself follows it.)
+    The commit in what `git ls-remote <url> HEAD` printed - "<40-char sha><TAB>HEAD" - lowercase, or ""
+    for anything else (no output, git's own error words). Pure. */
+Function GitHeadFromLsRemote Global String[] asOut Returns String
     String sLine
-    Integer iRunExit iPos
+    Integer iPos
 
-    Move (Trim(sUrl)) to sUrl
-    If (sUrl = "") ;
-        Function_Return ""
-    Get GitLsRemoteLines ('"' + sUrl + '" HEAD') iTimeoutSecs (&asOut) to iRunExit
     If (SizeOfArray(asOut) = 0) ;
         Function_Return ""
 
@@ -419,6 +418,17 @@ Function GitRemoteHeadEx Global String sUrl Integer iTimeoutSecs Returns String
     If (Length(sLine) <> 40) ;
         Function_Return ""
     Function_Return (Lowercase(sLine))
+End_Function
+
+Function GitRemoteHeadEx Global String sUrl Integer iTimeoutSecs Returns String
+    String[] asOut
+    Integer iRunExit
+
+    Move (Trim(sUrl)) to sUrl
+    If (sUrl = "") ;
+        Function_Return ""
+    Get GitLsRemoteLines ('"' + sUrl + '" HEAD') iTimeoutSecs (&asOut) to iRunExit
+    Function_Return (GitHeadFromLsRemote(asOut))
 End_Function
 
 /*  The version tags a git remote has published, WITHOUT cloning it (2026-09-25).
@@ -444,6 +454,104 @@ Function GitRemoteTagsEx Global String sUrl Integer iTimeoutSecs String[] ByRef 
     If (iRunExit <> 0) ;
         Function_Return False
     Function_Return (GitTagsFromLsRemote(asOut, &asTags))
+End_Function
+
+/*  SEVERAL `git ls-remote` QUESTIONS AT ONCE (Nils 2026-12-05: selecting a workspace waited ~7.5 s on
+    the update scan - measured: its 8 git dependencies were asked one after another, ~0.9 s each).
+    Every asArgs[i] is started at once, each through the same cmd.exe wrapper as GitLsRemoteLines but
+    to a log of its own (dfrefactor_lsremote_<n>.log in the Programs folder, deleted once read); then
+    all are waited for together, under ONE deadline of iTimeoutSecs - the bound each had alone - and
+    any still running at it is killed, tree and all (cRDCAsyncProcess's KillProcess).
+    aasOut[i] gets what the i-th printed, aiExit[i] git's exit code, or CI_RDCRunToolFailedToStart
+    (it never started, or left no log) or CI_RDCRunToolTimedOut - the same answers GitLsRemoteLines
+    gives one at a time, so a caller reads them the same way. Returns how many started. */
+Function GitLsRemoteParallel Global String[] asArgs Integer iTimeoutSecs String[][] ByRef aasOut Integer[] ByRef aiExit Returns Integer
+    Handle[] ahoProc
+    String[] asLog asNone
+    String sLogFolder sLaunch sVoid
+    tSwsFile OwnWS
+    Boolean bOk bRunning bAnyRunning
+    Integer i iLast iWaitedMs iLimitMs iVoid iStarted iChildExit
+
+    Move 0 to iStarted
+    Move (SizeOfArray(asArgs) - 1) to iLast
+    For i from 0 to iLast
+        Move asNone to aasOut[i]
+        Move CI_RDCRunToolFailedToStart to aiExit[i]
+        Move 0 to ahoProc[i]
+    Loop
+    If (iLast < 0) ;
+        Function_Return 0
+    Get pOwnSws of ghoApplication to OwnWS
+    Get PrimaryPrograms of ghoApplication OwnWS to sLogFolder
+    If (sLogFolder = "") ;
+        Function_Return 0
+    If (iTimeoutSecs < 1) ;
+        Move 1 to iTimeoutSecs
+    Move (iTimeoutSecs * 1000) to iLimitMs
+
+    Send Cursor_Wait of Cursor_Control
+    // All of them out at once
+    For i from 0 to iLast
+        Move (vFolderFormat(sLogFolder) + "dfrefactor_lsremote_" + String(i + 1) + ".log") to asLog[i]
+        If (vFilePathExists(asLog[i])) ;
+            Move (rfDeleteFile(asLog[i])) to sVoid
+        Move ('/c " git ls-remote ' + asArgs[i] + ' > "' + asLog[i] + '" 2>&1 "') to sLaunch
+        Get Create (RefClass(cRDCAsyncProcess)) to ahoProc[i]
+        Get StartProcess of ahoProc[i] "cmd.exe" sLaunch sLogFolder False to bOk
+        If (bOk) Begin
+            Increment iStarted
+        End
+        Else Begin
+            Send CleanUp of ahoProc[i]
+            Send Destroy of ahoProc[i]
+            Move 0 to ahoProc[i]
+        End
+    Loop
+
+    // ... and waited for together, under one deadline. A status panel, when one shows (the Libraries
+    // dialog's Update Check), is pumped so it stays alive, as RDCRunProgramBounded does.
+    Move 0 to iWaitedMs
+    Move (iStarted > 0) to bAnyRunning
+    While (bAnyRunning and iWaitedMs < iLimitMs)
+        Move (SleepEf(50)) to iVoid
+        Move (iWaitedMs + 50) to iWaitedMs
+        If (ghoStatusPanel <> 0) Begin
+            If (Active_State(ghoStatusPanel) = True) ;
+                Get Check_StatusPanel of ghoStatusPanel to iVoid
+        End
+        Move False to bAnyRunning
+        For i from 0 to iLast
+            If (ahoProc[i] <> 0) Begin
+                Get IsProcessRunning of ahoProc[i] to bRunning
+                If (bRunning) ;
+                    Move True to bAnyRunning
+            End
+        Loop
+    Loop
+
+    // The answers: a process still running at the deadline is killed; a log is read when there is one
+    For i from 0 to iLast
+        If (ahoProc[i] <> 0) Begin
+            Get IsProcessRunning of ahoProc[i] to bRunning
+            If (bRunning) Begin
+                Send KillProcess of ahoProc[i] 1
+                Move CI_RDCRunToolTimedOut to iChildExit
+            End
+            Else Begin
+                Get ProcessExitCode of ahoProc[i] to iChildExit
+            End
+            Send CleanUp of ahoProc[i]
+            Send Destroy of ahoProc[i]
+            If (vFilePathExists(asLog[i])) Begin
+                Move iChildExit to aiExit[i]
+                Move (rfReadToolOutputLines(asLog[i])) to aasOut[i]
+                Move (rfDeleteFile(asLog[i])) to sVoid
+            End
+        End
+    Loop
+    Send Cursor_Ready of Cursor_Control
+    Function_Return iStarted
 End_Function
 /*  ASK WHAT IS NEWER, AND CHANGE NOTHING. The one implementation behind both the Libraries
     dialog's Update Check button and the Libraries tile's automatic check (2026-09-10).
@@ -480,7 +588,9 @@ Function WorkspaceUpdateScan Global String sSwsFile Integer iTimeoutSecs String[
                              Integer ByRef iAnswered Returns Integer
     tPackageHit[] aHits
     tSwsDependency[] aObjDeps
-    String[] asEntries asKeyOut asLatestOut asEmpty asTags
+    String[] asEntries asKeyOut asLatestOut asEmpty asTags asArgs asOut
+    String[][] aasOut
+    Integer[] aiExit aiAsk
     String sEntry sName sPinned sHead sNewer sRepo
     Boolean bTags
     Integer i j iMax jMax iFound iAns iPkgRows
@@ -544,23 +654,50 @@ Function WorkspaceUpdateScan Global String sSwsFile Integer iTimeoutSecs String[
          anything else -> a range or a branch has no one pinned version to compare, so it is left
                           out of both counts. Before this a branch pin ALWAYS read as behind its own
                           head, and Update then wrote that commit over the branch name. */
+    /* ALL THE GIT QUESTIONS AT ONCE (Nils 2026-12-05): one pass collects them - a commit pin asks for the
+       branch head, a tag pin for the tags - GitLsRemoteParallel asks them together, and a second pass
+       reads each answer the way GitRemoteHeadEx and GitRemoteTagsEx read theirs. aiAsk[i] is the i-th
+       dependency's question, -1 for none. */
     Move (SizeOfArray(aObjDeps) - 1) to iMax
     For i from 0 to iMax
         Move (Trim(aObjDeps[i].sVersion)) to sPinned
-        Move "" to sNewer
-        If (IsGitCommitPin(sPinned) = True) Begin
-            Get GitRemoteHeadEx (Trim(aObjDeps[i].sSource)) iTimeoutSecs to sHead
-            If (sHead <> "") Begin
-                Increment iAns
-                If (Lowercase(sPinned) <> sHead) ;
-                    Move sHead to sNewer
+        Move (Trim(aObjDeps[i].sSource)) to sRepo
+        Move -1 to aiAsk[i]
+        If (sRepo <> "") Begin
+            If (IsGitCommitPin(sPinned) = True) Begin
+                Move (SizeOfArray(asArgs)) to aiAsk[i]
+                Move ('"' + sRepo + '" HEAD') to asArgs[aiAsk[i]]
+            End
+            Else If (IsVersionTagPin(sPinned) = True) Begin
+                Move (SizeOfArray(asArgs)) to aiAsk[i]
+                Move ('--tags --refs "' + sRepo + '"') to asArgs[aiAsk[i]]
             End
         End
-        Else If (IsVersionTagPin(sPinned) = True) Begin
-            Get GitRemoteTagsEx (Trim(aObjDeps[i].sSource)) iTimeoutSecs (&asTags) to bTags
-            If (bTags = True) Begin
-                Increment iAns
-                Move (NewestCompatibleVersionTag(sPinned, asTags)) to sNewer
+    Loop
+    If (SizeOfArray(asArgs) > 0) Begin
+        Get GitLsRemoteParallel asArgs iTimeoutSecs (&aasOut) (&aiExit) to j
+    End
+    For i from 0 to iMax
+        Move (Trim(aObjDeps[i].sVersion)) to sPinned
+        Move "" to sNewer
+        Move aiAsk[i] to j
+        If (j >= 0) Begin
+            If (IsGitCommitPin(sPinned) = True) Begin
+                Move (GitHeadFromLsRemote(aasOut[j])) to sHead
+                If (sHead <> "") Begin
+                    Increment iAns
+                    If (Lowercase(sPinned) <> sHead) ;
+                        Move sHead to sNewer
+                End
+            End
+            Else If (aiExit[j] = 0) Begin
+                // a tag pin; git's own words on a failure are not tags, and not "no tags" either
+                Move aasOut[j] to asOut
+                Move (GitTagsFromLsRemote(asOut, &asTags)) to bTags
+                If (bTags = True) Begin
+                    Increment iAns
+                    Move (NewestCompatibleVersionTag(sPinned, asTags)) to sNewer
+                End
             End
         End
         If (sNewer <> "") Begin
@@ -607,6 +744,13 @@ Function PublishWorkspaceUpdateScan Global String sSwsFile Returns Integer
     Move (Trim(sSwsFile)) to sSwsFile
     If (sSwsFile = "") ;
         Function_Return 0
+    /* ASKED AGAIN WHEN IT RUNS, NOT ONLY WHEN IT WAS ARMED (Nils 2026-12-05: selecting a workspace took
+       about 15 s - measured: two scans, 7.5 s each, back to back). The Dashboard and the Manual Dashboard
+       both answer the workspace-load broadcast and both arm this scan, each after asking UpdateScanDone -
+       but both ask before either has run, so both ran it, against the same workspace, while the screen
+       waited. The second now takes the first one's answer. */
+    If ((UpdateScanDone(ghoLibraryReport, sSwsFile)) = True) ;
+        Function_Return (piUpdBehind(ghoLibraryReport))
     Get WorkspaceUpdateScan sSwsFile CI_GitLsRemoteQuickSecs (&asKey) (&asLatest) (&iErr) (&iAnswered) to iFound
     Send SetUpdateResult of ghoLibraryReport sSwsFile iFound (iAnswered > 0)
     Function_Return iFound
