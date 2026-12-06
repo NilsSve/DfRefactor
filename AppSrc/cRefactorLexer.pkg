@@ -115,197 +115,21 @@ Class cRefactorLexer is a cRefactorUtilities
 
     /* THE LINE SCANNER AND THE FILE WALK (2026-10-29) - how every lane reads the lines of a DataFlex source: where a
        DF 23 multi-line string, an end comment, a DF 23 block comment, a legacy report image, a #HEADER region and
-       macro code begin and end.
+       macro code begin and end. Since 2026-12-06 both live in the DFSourceReader library (srScanSourceLine,
+       srScanSourceFile - the rules, measured on DataFlex 26, are described there); these methods forward to it.
 
-       ScanSourceLine reads ONE line in one pass, told which multi-line string is open at its start, and answers
-       every question about the line at once (tLineScan, RefactorConstants.h.pkg). ScanSourceFile walks a file's
-       lines in order, one ScanSourceLine each, and says what each line is (tLineInfo): the one walk behind the
-       macro-code guard (MacroCodeFlags, and cRefactorFuncLib's masking), the whole-file functions' kept text
-       (KeptTextFlags, MaskKeptText, _CodeOnlyFileLines), the Deep Scan's masking pass and the line pass's
-       look-ahead (_SideProductsReadBelow). The Tokenizer reads its lines through ScanSourceLine too, and the line
-       checks call it (_CodeOnlyLine, EndComment, _IsDF23CommentStart, _MultiLineStringOpens ...), so every lane
-       reads a line the same way. Both keep their state in their locals and parameters, none in properties, so a
-       caller that reads only some lines cannot leave them stale.
+       ScanSourceLine reads ONE line in one pass and answers every question about it (tLineScan). ScanSourceFile
+       walks a file's lines in order and says what each line is (tLineInfo): the one walk behind the macro-code
+       guard (MacroCodeFlags, and cRefactorFuncLib's masking), the whole-file functions' kept text (KeptTextFlags,
+       MaskKeptText, _CodeOnlyFileLines), the Deep Scan's masking pass and the line pass's look-ahead
+       (_SideProductsReadBelow). The Tokenizer reads its lines through ScanSourceLine too, and the line checks call
+       it (_CodeOnlyLine, EndComment, _IsDF23CommentStart, _MultiLineStringOpens ...), so every lane reads a line
+       the same way. */
 
-       MULTI-LINE STRINGS, measured on DataFlex 26 with compile probes (2026-10-24 and 2026-10-29):
-       - a """ string's opener ENDS its line and its closer STARTS its line - text after an opener or before a
-         closer is error 4346 - and it opens after any statement ('Set psHtml to """', 'Function_Return """',
-         'Move ("""', '{ Description = """');
-       - an @-string - @"...", @SQL"...", @'...' and @SQL'...' - may run over several lines, and it ends at its
-         FIRST closing quote, in the middle of a line too: the rest of that line is code. Nothing escapes that
-         quote ("" and \" both end the string), so a line of its text never holds one;
-       - a #COMMAND, #DATA or #REPLACE line in a string's text is text: the compiler defines nothing from it.
-       A string left open across lines is named by its delimiter: "" none, '"""' a """ string, '"' or "'" an
-       @-string. */
-
-    /* One pass over sLine, the multi-line string sOpenIn open at its start ("" for none):
-       - inside a """ string the line ends it when it starts with """, and then opens nothing more; inside an
-         @-string, at the first closing quote - a line without it is text, whole;
-       - inside a block comment (sOpenIn is its opening marker), at the line's first closing marker, wherever it
-         stands - a line without one is comment, whole;
-       - the rest of the line is code. Its quotes are walked in order, "..." and '...' each running to their own
-         closing quote (DataFlex has no escape for either), and a "//" outside every string ends the walk: the
-         rest is the end comment. A block comment opened before it runs to its FIRST closing marker, quotes or
-         not (measured on DataFlex 26 - an apostrophe in a comment's text used to hide that marker, and every line
-         below read as comment, 2026-10-30), and the walk goes on after the marker; with none, the rest of the
-         line is the comment (bBlockOpenOut). A comment's text opens no string and holds no end comment, and it
-         is no code: sCode blanks it, markers too, and cuts the line where a comment is left open;
-       - the line opens a """ string when it ENDS with a """ that stands outside every string before it ('""""'
-         and '"TO"""' end in a string's own closing quote and an empty string) and does not start with one (that
-         is a closer); it opens an @-string when the string still open at its end began with @" / @' / @SQL" /
-         @SQL'. A directive line ('#...') opens none.
-       A tab counts as a space. A line with no quote and no slash costs no character loop. bCode asks for sCode
-       too. */
+    // One line, the multi-line string or block comment sOpenIn open at its start ("" for none); bCode asks for
+    // the line's code too (DFSourceReader's srScanSourceLine).
     Function ScanSourceLine String sLine String sOpenIn Boolean bCode Returns tLineScan
-        tLineScan Scan
-        String sCh sNext sQuote sRest sRestSp
-        Integer i iLen iStart iFirst iLast iTriple iQuoteAt iAt
-        Boolean bAt bTriple bNoOpen
-
-        Move "" to Scan.sOpenOut
-        Move "" to Scan.sCode
-        If (bCode = True) ;
-            Move sLine to Scan.sCode
-        Move (Length(sLine)) to iLen
-        Move 1 to iStart
-        Move False to bNoOpen
-
-        // Inside a block comment: its first closing marker ends it, wherever it stands
-        If (sOpenIn = "/*") Begin
-            Move (Pos("*/", sLine)) to Scan.iBlockEndAt
-            If (Scan.iBlockEndAt = 0) Begin
-                Move True to Scan.bBlockOpenOut
-                If (bCode = True) ;
-                    Move (Repeat(" ", iLen)) to Scan.sCode
-                Function_Return Scan
-            End
-            Move (Scan.iBlockEndAt + 2) to iStart
-            If (bCode = True) ;
-                Move (Repeat(" ", (iStart - 1)) + Mid(sLine, iLen, iStart)) to Scan.sCode
-        End
-        // Inside a multi-line string: where does it end?
-        Else If (sOpenIn <> "") Begin
-            If (sOpenIn = '"""') Begin
-                If (Left(Trim(Replaces((Character(9)), sLine, " ")), 3) = '"""') ;
-                    Move (Pos('"""', sLine)) to Scan.iCloseAt
-                Move True to bNoOpen
-            End
-            Else ;
-                Move (Pos(sOpenIn, sLine)) to Scan.iCloseAt
-            If (Scan.iCloseAt = 0) Begin
-                Move sOpenIn to Scan.sOpenOut
-                If (bCode = True) ;
-                    Move (Repeat(" ", iLen)) to Scan.sCode
-                Function_Return Scan
-            End
-            Move (Scan.iCloseAt + Length(sOpenIn)) to iStart
-            If (bCode = True) ;
-                Move (Repeat(" ", (iStart - 1)) + Mid(sLine, iLen, iStart)) to Scan.sCode
-        End
-
-        // The code from iStart on. No quote and no block comment opening: the first "//" and "*/" are the answer,
-        // no walk needed.
-        Move (Mid(sLine, iLen, iStart)) to sRest
-        If (Pos('"', sRest) = 0 and Pos("'", sRest) = 0 and Pos("/*", sRest) = 0) Begin
-            If (Pos("/", sRest) = 0) ;
-                Function_Return Scan
-            Move (Pos("//", sRest)) to iAt
-            If (iAt > 0) Begin
-                Move (iAt + iStart - 1) to Scan.iCommentAt
-                If (bCode = True) ;
-                    Move (Left(Scan.sCode, (Scan.iCommentAt - 1))) to Scan.sCode
-            End
-            Move (Pos("*/", sRest)) to iAt
-            If (iAt > 0 and Scan.iBlockEndAt = 0 and (Scan.iCommentAt = 0 or (iAt + iStart - 1) < Scan.iCommentAt)) ;
-                Move (iAt + iStart - 1) to Scan.iBlockEndAt
-            Function_Return Scan
-        End
-
-        // Where a string can open: not on a directive line, and a """ only at the end
-        Move (Replaces((Character(9)), sRest, " ")) to sRestSp
-        Move (iStart + Length(sRestSp) - Length(LTrim(sRestSp))) to iFirst
-        Move (iStart - 1 + Length(RTrim(sRestSp))) to iLast
-        If (Mid(sLine, 1, iFirst) = "#") ;
-            Move True to bNoOpen
-        Move 0 to iTriple
-        If (bNoOpen = False and (iLast - 2) > iFirst) Begin
-            If (Mid(sLine, 3, (iLast - 2)) = '"""' and Mid(sLine, 3, iFirst) <> '"""') ;
-                Move (iLast - 2) to iTriple
-        End
-
-        Move "" to sQuote
-        Move 0 to iQuoteAt
-        Move False to bAt
-        Move False to bTriple
-        Move iStart to i
-        While (i <= iLen)
-            Move (Mid(sLine, 1, i)) to sCh
-            If (sQuote <> "") Begin
-                If (sCh = sQuote) ;
-                    Move "" to sQuote
-                Else If (bCode = True) ;
-                    Move (Overstrike(" ", Scan.sCode, i)) to Scan.sCode
-            End
-            Else Begin
-                If (i = iTriple) Begin
-                    Move True to bTriple
-                    Move '"""' to Scan.sOpenOut
-                    Move i to Scan.iOpenAt
-                End
-                If (sCh = '"' or sCh = "'") Begin
-                    Move sCh to sQuote
-                    Move i to iQuoteAt
-                    Move False to bAt
-                    If (i > 1) Begin
-                        If (Mid(sLine, 1, (i - 1)) = "@") ;
-                            Move True to bAt
-                    End
-                    If (i > 4) Begin
-                        If (Uppercase(Mid(sLine, 4, (i - 4))) = "@SQL") ;
-                            Move True to bAt
-                    End
-                End
-                Else If (sCh = "/" or sCh = "*") Begin
-                    Move (Mid(sLine, 1, (i + 1))) to sNext
-                    If (sCh = "/" and sNext = "/") Begin
-                        Move i to Scan.iCommentAt
-                        If (bCode = True) ;
-                            Move (Left(Scan.sCode, (i - 1))) to Scan.sCode
-                        Move iLen to i      // the rest is the end comment
-                    End
-                    Else If (sCh = "/" and sNext = "*") Begin
-                        // A block comment: to its first closing marker, quotes or not, and the walk goes on after it
-                        If (Scan.iBlockStartAt = 0) ;
-                            Move i to Scan.iBlockStartAt
-                        Move (Pos("*/", Mid(sLine, iLen, (i + 2)))) to iAt
-                        If (iAt = 0) Begin
-                            Move True to Scan.bBlockOpenOut
-                            If (bCode = True) ;
-                                Move (Left(Scan.sCode, (i - 1))) to Scan.sCode
-                            Move iLen to i      // the rest is the comment
-                        End
-                        Else Begin
-                            Move (i + 1 + iAt) to iAt
-                            If (Scan.iBlockEndAt = 0) ;
-                                Move iAt to Scan.iBlockEndAt
-                            If (bCode = True) ;
-                                Move (Overstrike(Repeat(" ", (iAt + 2 - i)), Scan.sCode, i)) to Scan.sCode
-                            Move (iAt + 1) to i
-                        End
-                    End
-                    Else If (sCh = "*" and sNext = "/") Begin
-                        If (Scan.iBlockEndAt = 0) ;
-                            Move i to Scan.iBlockEndAt
-                    End
-                End
-            End
-            Increment i
-        Loop
-        If (bTriple = False and sQuote <> "" and bAt = True and bNoOpen = False) Begin
-            Move sQuote to Scan.sOpenOut
-            Move iQuoteAt to Scan.iOpenAt
-        End
-        Function_Return Scan
+        Function_Return (srScanSourceLine(sLine, sOpenIn, bCode))
     End_Function
 
     // The end comment ScanSourceLine found on sLine, as the Tokenizer keeps it: from its "//" to the end of the
@@ -316,154 +140,22 @@ Class cRefactorLexer is a cRefactorUtilities
         Function_Return (RTrim(Mid(sLine, Length(sLine), Scan.iCommentAt)))
     End_Function
 
-    // Old DF syntax that used "pages", e.g. "/MyPage"
-    // A report-image page marker ("/PageName"). Match AFTER leading whitespace: real report
-    // images sit INDENTED inside the report object, and the old column-1-only test missed every
-    // one of them - so the page never opened and its "/*" terminator was then mis-read as a DF23
-    // block-comment START that, with no "*/" after it, sticks ON to end-of-file and makes EVERY
-    // converter skip the real code below the image (Nils 2026-07-11: wp_tidsstamptest.rv -
-    // Sysdate4 + operators past the image never converted while Deep Scan still flagged them). A
-    // '/' followed by a LETTER is unambiguously an image label: no DataFlex statement starts with
-    // '/', a '//' comment has '/' as its 2nd char, and a '/*' has '*' - none are letters. Here in
-    // the lexer since 2026-10-29, beside the file walk that reads it.
+    // A legacy report image's page marker ("/PageName"), after any indentation - real report images sit indented
+    // inside the report object (Nils 2026-07-11: wp_tidsstamptest.rv). DFSourceReader's srIsImageStart.
     Function IsImageStart String sLine Returns Boolean
-        String sTrim sChar
-        Move (LTrim(sLine)) to sTrim
-        If (Left(sTrim, 1) <> CS_ImageNameStart) ;
-            Function_Return False
-        Move (Mid(sTrim, 1, 2)) to sChar
-        If (sChar = "") ;
-            Function_Return False
-        Function_Return (CS_LowercaseAlphabet contains Lowercase(sChar))
+        Function_Return (srIsImageStart(sLine))
     End_Function
 
-    // Old DF syntax that used "pages". To mark end of a page these two characters were used: "/*"
-    // Indentation-tolerant to match IsImageStart (Nils 2026-07-11).
+    // The end of a report image's page, "/*", after any indentation. DFSourceReader's srIsImageEnd.
     Function IsImageEnd String sLine Returns Boolean
-        Function_Return (Left(LTrim(sLine), 2) = CS_ImageNameEnd)
+        Function_Return (srIsImageEnd(sLine))
     End_Function
 
-    /* THE FILE WALK. What each line of asCode is (tLineInfo), the lines read in order with one ScanSourceLine each:
-       - eKind: a multi-line string's opening line, text or closing line, a #HEADER region line, a block-comment
-         line (the line that opens one whole), a report-image line, or code; bBlockOpenIn says a block comment is
-         open at the line's start;
-       - eMacro: macro code - a #COMMAND..#ENDCOMMAND or a #DATA..#ENDDATA block, both ends included and left open
-         to the end of the file as the compiler reads it, or a directive line ('!...'). Case-insensitive.
-       A STRING'S TEXT IS NEVER A DIRECTIVE (measured on DataFlex 26): a #COMMAND, #DATA or #ENDCOMMAND line there
-       is text - it opens or ends no block - while a directive line there still counts, as the compiler reads the
-       exclamation mark even inside a string, and a block the string stands in runs on. The same in a block comment
-       (2026-12-05): a #COMMAND, #DATA or #ENDCOMMAND line there opens or ends no block. Elsewhere a directive is
-       macro code wherever it stands - in a block comment, a report image or a #HEADER region too - and macro lines
-       move the walk on as any other line does, as they move the Tokenizer on: a string opened in a macro body is
-       followed there too. A block comment's or a report image's text opens no string, so a commented-out opener
-       cannot hide the code after it, and a block comment ends at its first closing marker, quotes or not. */
+    /* THE FILE WALK. What each line of asCode is (tLineInfo): its kind (LK_) and its macro code (MC_), the lines
+       read in order - DFSourceReader's srScanSourceFile, where the rules are described. A string's text and a block
+       comment's text are never a directive block (2026-10-29 and 2026-12-05). */
     Function ScanSourceFile String[] ByRef asCode Returns tLineInfo[]
-        tLineInfo[] aInfo
-        tLineInfo Info
-        tLineScan Scan
-        String sOpen sTrim sLow sBang
-        Integer i iLast iBlock
-        Boolean bInBlock bInImage bInHeader
-
-        Move (SizeOfArray(asCode) - 1) to iLast
-        If (iLast < 0) ;
-            Function_Return aInfo
-        Move (ResizeArray(aInfo, (iLast + 1))) to aInfo
-        Move (Character(33)) to sBang
-        Move "" to sOpen
-        Move MC_None to iBlock
-        Move False to bInBlock
-        Move False to bInImage
-        Move False to bInHeader
-        For i from 0 to iLast
-            Move LK_Code to Info.eKind
-            Move MC_None to Info.eMacro
-            Move sOpen to Info.sOpenIn
-            Move 0 to Info.iCloseAt
-            Move 0 to Info.iOpenAt
-            Move bInBlock to Info.bBlockOpenIn
-            Move (Trim(Replaces((Character(9)), asCode[i], " "))) to sTrim
-            If (sOpen <> "") Begin
-                // A multi-line string's text, or its closing line
-                Get ScanSourceLine asCode[i] sOpen False to Scan
-                If (Scan.iCloseAt > 0) Begin
-                    Move LK_StringCloser to Info.eKind
-                    Move Scan.iCloseAt to Info.iCloseAt
-                    Move Scan.iOpenAt to Info.iOpenAt
-                End
-                Else ;
-                    Move LK_StringText to Info.eKind
-                Move Scan.sOpenOut to sOpen
-                Move iBlock to Info.eMacro
-                If (iBlock = MC_None and Left(sTrim, 1) = sBang) ;
-                    Move MC_Directive to Info.eMacro
-            End
-            Else Begin
-                // Macro code
-                Move "" to sLow
-                If (Left(sTrim, 1) = "#") ;
-                    Move (Lowercase(Left(sTrim, 11))) to sLow
-                // A #COMMAND, #DATA or #ENDCOMMAND line in a block comment is comment text: it opens or ends no
-                // block (DataFlex 26 compiles a block comment with an unclosed "#COMMAND ..." line in it, and the
-                // code below it - cRefactorFuncLib.pkg had one, and until 2026-12-05 everything after it was
-                // flagged as macro code). A directive line (!) there still counts, as described above.
-                If (iBlock <> MC_None) Begin
-                    Move iBlock to Info.eMacro
-                    If (bInBlock = False and ((iBlock = MC_CommandBlock and sLow = "#endcommand") or (iBlock = MC_DataBlock and Left(sLow, 8) = "#enddata"))) ;
-                        Move MC_None to iBlock
-                End
-                Else If (bInBlock = False and Left(sLow, 8) = "#command") Begin
-                    Move MC_CommandBlock to Info.eMacro
-                    Move MC_CommandBlock to iBlock
-                End
-                Else If (bInBlock = False and (sLow = "#data" or Left(sLow, 6) = "#data ")) Begin
-                    Move MC_DataBlock to Info.eMacro
-                    Move MC_DataBlock to iBlock
-                End
-                Else If (Left(sTrim, 1) = sBang) Begin
-                    Move MC_Directive to Info.eMacro
-                End
-                // What the line is
-                If (bInImage = True) Begin
-                    Move LK_Image to Info.eKind
-                    If (IsImageEnd(Self, asCode[i])) ;
-                        Move False to bInImage
-                End
-                Else If (bInBlock = True) Begin
-                    Move LK_BlockComment to Info.eKind
-                    Get ScanSourceLine asCode[i] "/*" False to Scan
-                    Move Scan.bBlockOpenOut to bInBlock
-                End
-                Else If (bInHeader = True) Begin
-                    Move LK_Header to Info.eKind
-                    If (_IsHeaderEnd(Self, asCode[i])) ;
-                        Move False to bInHeader
-                End
-                Else If (IsImageStart(Self, asCode[i])) Begin
-                    Move LK_Image to Info.eKind
-                    Move True to bInImage
-                End
-                Else If (_IsHeaderDeclaration(Self, asCode[i])) Begin
-                    Move LK_Header to Info.eKind
-                    Move True to bInHeader
-                End
-                Else Begin
-                    Get ScanSourceLine asCode[i] "" False to Scan
-                    If (Scan.iBlockStartAt > 0) Begin
-                        Move LK_BlockComment to Info.eKind
-                        Move Scan.bBlockOpenOut to bInBlock
-                    End
-                    Else If (Scan.sOpenOut <> "") Begin
-                        Move LK_StringOpener to Info.eKind
-                        Move Scan.sOpenOut to sOpen
-                        Move Scan.iOpenAt to Info.iOpenAt
-                    End
-                End
-            End
-            Move sOpen to Info.sOpenOut
-            Move Info to aInfo[i]
-        Loop
-        Function_Return aInfo
+        Function_Return (srScanSourceFile(&asCode))
     End_Function
 
     // One Boolean per line of the file walk aInfo: True = macro code (eMacro).
