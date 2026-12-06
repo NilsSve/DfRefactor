@@ -59,7 +59,7 @@ Between tests the fixture's `TearDown` sends `_InitializeFuncLib of ghoFuncLib` 
 ```
 cRefactorApplication  (AppSrc/cRefactorApplication.pkg)
     └── Application-wide settings, workspace management
-    └── Uses RefactorFileIO.pkg for file I/O — DF26-compatible global
+    └── Uses RefactorFileIO.pkg / cEncodingHelpers.pkg (DFSourceReader library) for file I/O — global
         functions that replaced the old cFilesystem submodule (removed,
         along with its ghoFileSystem handle) and absorbed DUF's channel-based
         file I/O (core code no longer routes file I/O through DUF)
