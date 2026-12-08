@@ -1,0 +1,557 @@
+//****************************************************************************
+// $Module type: Test fixture
+// $Module name: oRefactorEngine-Tests
+// $Author     : Nils Svedmyr, RDC Tools International, <mailto:support@rdctools.com>
+// Web-site    : http://www.rdctools.com
+// Created     : 2026-12-08
+//
+// Description : Unit tests for the run methods of cRefactorEngine (cRefactorEngine.pkg):
+//               GetTheWorkDone, StartWarning and CollectSummary. Started from DFUnitTestBuilder's stubs.
+//
+// This code is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+// without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//****************************************************************************
+Use RefactorConstants.h.pkg
+Use cRefactorEngine.pkg
+
+/* The tests call the test program's own engine, ghoEngine, not a new cRefactorEngine: the class's
+   constructor makes the object it builds THE engine (Move Self to ghoEngine), so a second one would take
+   the global handle from every test that runs after it.
+
+   No test here selects a refactoring function: which functions are selected lives in the FunctionsA
+   table, so a run with functions selected would depend on the data. The runs here count source lines, or
+   do nothing, and the paths they take are the engine's own: the file loop, the COM proxy skip, the blank
+   name, the single-file editor reload, the result code.
+
+   No path that shows a message box is taken (the empty-list Info_Box, the start question, the user
+   cancel): a box would wait for a click that never comes. The empty-list path is tested in batch mode,
+   where the test program's application records the exit instead of ending the program. */
+Object oRefactorEngine_Tests is a cTestFixture
+    Set psFunctionName to "RefactorEngine"
+
+    Property String psTestFolder ""
+    Property Handle phoOldEngineEditor 0
+
+    /* Stands in for the editor GetTheWorkDone is handed: it records the files it is asked to load. The
+       engine reads each file through its own phoEditor too (ReadFileToStringArray sets the editor's text
+       encoding), and StartEngine makes that the same editor - so the tests set phoEditor to this one. */
+    Object oFakeEditor is a cObject
+        Property String[] pasLoadedFiles
+        Property DateTime pdtCurrentFileDateTime
+        Property Boolean pbOemMode
+        Property Boolean pbUtf8Mode
+        Property Boolean pbHasUtf8BOM
+
+        Procedure ShowTextEncoding Integer eEncoding
+        End_Procedure
+
+        Procedure ChangeTextEncoding
+        End_Procedure
+
+        Function IsFileTimeNewer String sFileName Returns Boolean
+            Function_Return False
+        End_Function
+
+        Function FileModTime String sFileName Returns DateTime
+            DateTime dtNone
+            Function_Return dtNone
+        End_Function
+
+        Procedure LoadFile String sFileName
+            String[] asLoaded
+            Get pasLoadedFiles to asLoaded
+            Move sFileName to asLoaded[SizeOfArray(asLoaded)]
+            Set pasLoadedFiles to asLoaded
+        End_Procedure
+    End_Object
+
+    Procedure Setup
+        String sFolder
+        String[] asNone
+        Get_Environment "TEMP" to sFolder
+        Move (vFolderFormat(sFolder) + "DFRefactorTests_Engine" + CS_DirSeparator) to sFolder
+        If (vFolderExists(sFolder) = False) ;
+            Make_Directory sFolder
+        Set psTestFolder to sFolder
+        Set pasLoadedFiles of oFakeEditor to asNone
+        Set phoOldEngineEditor to (phoEditor(ghoEngine))
+        Set phoEditor of ghoEngine to (oFakeEditor(Self))
+        Set Error_Count of ghoEngine to 0
+        Move False to Err
+        // What an earlier run's gates left out: StartWarning names it, and a NUL-byte file is a Yes/No box.
+        Set pasReadOnlySkipped of ghoEngine to asNone
+        Set pasMissingSkipped  of ghoEngine to asNone
+        Set pasBinarySkipped   of ghoEngine to asNone
+    End_Procedure
+
+    Procedure TearDown
+        Set phoEditor of ghoEngine to (phoOldEngineEditor(Self))
+        Set Error_Count of ghoEngine to 0
+        Send _InitializeFuncLib of ghoFuncLib
+    End_Procedure
+
+    // Writes asLines to sFileName, a file in the test folder; returns its full path.
+    Function WriteTestFile String sFileName String[] asLines Returns String
+        String sPath
+        Integer iLine
+        Move (psTestFolder(Self) + sFileName) to sPath
+        Direct_Output sPath
+        For iLine from 0 to (SizeOfArray(asLines) - 1)
+            Writeln asLines[iLine]
+        Loop
+        Close_Output
+        Function_Return sPath
+    End_Function
+
+    // Two lines of code, one comment line and one blank line: two lines to count.
+    Function WritePlainFile Returns String
+        String[] asLines
+        String sPath
+        Move "// A comment line"  to asLines[0]
+        Move "Procedure DfrTestCount" to asLines[1]
+        Move ""                   to asLines[2]
+        Move "End_Procedure"      to asLines[3]
+        Get WriteTestFile "dfr_engine_plain.pkg" asLines to sPath
+        Function_Return sPath
+    End_Function
+
+    // A file of COM proxy classes the Studio generated: its first line says so.
+    Function WriteProxyFile Returns String
+        String[] asLines
+        String sPath
+        Move ("// " + CS_DFCOMProxyClasses + " C:\Somewhere\Some.ocx") to asLines[0]
+        Move "Procedure DfrTestProxy" to asLines[1]
+        Move "End_Procedure"          to asLines[2]
+        Get WriteTestFile "dfr_engine_proxy.pkg" asLines to sPath
+        Function_Return sPath
+    End_Function
+
+    Procedure DeleteTestFiles
+        Integer iRetval
+        Get vDeleteFile (psTestFolder(Self) + "dfr_engine_plain.pkg") to iRetval
+        Get vDeleteFile (psTestFolder(Self) + "dfr_engine_proxy.pkg") to iRetval
+    End_Procedure
+
+    // A count-source-lines run over asFiles, in workspace mode unless bSingleFile.
+    Function CountSettings String[] asFiles Boolean bSingleFile Returns tRefactorSettings
+        tRefactorSettings RefactorSettings
+        Move True               to RefactorSettings.bCountSourceLines
+        Move (not(bSingleFile)) to RefactorSettings.bWorkspaceMode
+        Move asFiles            to RefactorSettings.FileData.asFullFileNames
+        Move (psTestFolder(Self)) to RefactorSettings.FileData.asFolders[0]
+        Function_Return RefactorSettings
+    End_Function
+
+    // The SysFile line counters, read; and set back.
+    Procedure ReadCounters Integer ByRef iFiles Integer ByRef iLines
+        Reread SysFile
+        Move SysFile.iCountNumberOfFiles to iFiles
+        Move SysFile.iCountNumberOfLines to iLines
+        Unlock
+    End_Procedure
+
+    Procedure PutCountersBack Integer iFiles Integer iLines
+        Reread SysFile
+        Move iFiles to SysFile.iCountNumberOfFiles
+        Move iLines to SysFile.iCountNumberOfLines
+        SaveRecord SysFile
+        Unlock
+    End_Procedure
+
+    //---------------------------------------------------------------------------------------------
+    // GetTheWorkDone
+    //---------------------------------------------------------------------------------------------
+
+    { Published = True }
+    Procedure GetTheWorkDone_NothingSelectedIsOK
+        tRefactorSettings RefactorSettings
+        String[] asFiles asLoaded
+        Integer iResult
+
+        Get WritePlainFile to asFiles[0]
+        Get CountSettings asFiles True to RefactorSettings
+        Move False to RefactorSettings.bCountSourceLines
+        Get GetTheWorkDone of ghoEngine RefactorSettings (oFakeEditor(Self)) to iResult
+        Get pasLoadedFiles of oFakeEditor to asLoaded
+        Send DeleteTestFiles
+
+        Send AssertIAreEqual eEngineOK iResult "a run with nothing to do ends OK"
+        // The file loop runs only when there is work, so not even a single-file run reloads the editor.
+        Send AssertIAreEqual 0 (SizeOfArray(asLoaded)) "no file was loaded into the editor"
+    End_Procedure
+
+    { Published = True }
+    Procedure GetTheWorkDone_CountsCodeLinesOnly
+        tRefactorSettings RefactorSettings
+        String[] asFiles
+        Integer iResult iFilesBefore iLinesBefore iFilesAfter iLinesAfter
+
+        Get WritePlainFile to asFiles[0]
+        Get CountSettings asFiles False to RefactorSettings
+        Send ReadCounters (&iFilesBefore) (&iLinesBefore)
+        Get GetTheWorkDone of ghoEngine RefactorSettings (oFakeEditor(Self)) to iResult
+        Send ReadCounters (&iFilesAfter) (&iLinesAfter)
+        Send PutCountersBack iFilesBefore iLinesBefore
+        Send DeleteTestFiles
+
+        Send AssertIAreEqual eEngineOK iResult "the count ends OK"
+        Send AssertIAreEqual 1 (iFilesAfter - iFilesBefore) "one file counted"
+        // The comment line and the blank line are not counted.
+        Send AssertIAreEqual 2 (iLinesAfter - iLinesBefore) "two lines of code counted"
+    End_Procedure
+
+    { Published = True }
+    Procedure GetTheWorkDone_SkipsComProxyFile
+        tRefactorSettings RefactorSettings
+        String[] asFiles
+        Integer iResult iFilesBefore iLinesBefore iFilesAfter iLinesAfter
+
+        Get WriteProxyFile to asFiles[0]
+        Get WritePlainFile to asFiles[1]
+        Get CountSettings asFiles False to RefactorSettings
+        Send ReadCounters (&iFilesBefore) (&iLinesBefore)
+        Get GetTheWorkDone of ghoEngine RefactorSettings (oFakeEditor(Self)) to iResult
+        Send ReadCounters (&iFilesAfter) (&iLinesAfter)
+        Send PutCountersBack iFilesBefore iLinesBefore
+        Send DeleteTestFiles
+
+        Send AssertIAreEqual eEngineOK iResult "the count ends OK"
+        // The plain file is counted, the Studio-generated proxy is not.
+        Send AssertIAreEqual 1 (iFilesAfter - iFilesBefore) "only the plain file counted"
+        Send AssertIAreEqual 2 (iLinesAfter - iLinesBefore) "only the plain file's lines counted"
+    End_Procedure
+
+    { Published = True }
+    Procedure GetTheWorkDone_BlankFileNameStopsTheRun
+        tRefactorSettings RefactorSettings
+        String[] asFiles
+        Integer iResult iFilesBefore iLinesBefore iFilesAfter iLinesAfter
+
+        Move "" to asFiles[0]
+        Get CountSettings asFiles False to RefactorSettings
+        Send ReadCounters (&iFilesBefore) (&iLinesBefore)
+        Send ExpectError DFERR_PROGRAM
+        Get GetTheWorkDone of ghoEngine RefactorSettings (oFakeEditor(Self)) to iResult
+        Send UnExpectError DFERR_PROGRAM
+        Send ReadCounters (&iFilesAfter) (&iLinesAfter)
+        Send PutCountersBack iFilesBefore iLinesBefore
+
+        Send AssertIAreEqual eEngineSelError iResult "a blank name in the list is a selection error"
+        Send AssertIAreEqual 0 (iFilesAfter - iFilesBefore) "nothing counted"
+    End_Procedure
+
+    { Published = True }
+    Procedure GetTheWorkDone_SingleFileRunReloadsTheEditor
+        tRefactorSettings RefactorSettings
+        String[] asFiles asLoaded
+        Integer iResult iFilesBefore iLinesBefore
+        String sLoaded
+
+        Get WritePlainFile to asFiles[0]
+        Get CountSettings asFiles True to RefactorSettings
+        Send ReadCounters (&iFilesBefore) (&iLinesBefore)
+        Get GetTheWorkDone of ghoEngine RefactorSettings (oFakeEditor(Self)) to iResult
+        Send PutCountersBack iFilesBefore iLinesBefore
+        Get pasLoadedFiles of oFakeEditor to asLoaded
+        Send DeleteTestFiles
+
+        Send AssertIAreEqual eEngineOK iResult "the count ends OK"
+        Send AssertIAreEqual 1 (SizeOfArray(asLoaded)) "the file was loaded into the editor once"
+        If (SizeOfArray(asLoaded) > 0) ;
+            Move asLoaded[0] to sLoaded
+        Send AssertSAreEqual asFiles[0] sLoaded "the file run is the one loaded"
+    End_Procedure
+
+    { Published = True }
+    Procedure GetTheWorkDone_WorkspaceRunLeavesTheEditorAlone
+        tRefactorSettings RefactorSettings
+        String[] asFiles asLoaded
+        Integer iResult iFilesBefore iLinesBefore
+
+        Get WritePlainFile to asFiles[0]
+        Get CountSettings asFiles False to RefactorSettings
+        Send ReadCounters (&iFilesBefore) (&iLinesBefore)
+        Get GetTheWorkDone of ghoEngine RefactorSettings (oFakeEditor(Self)) to iResult
+        Send PutCountersBack iFilesBefore iLinesBefore
+        Get pasLoadedFiles of oFakeEditor to asLoaded
+        Send DeleteTestFiles
+
+        Send AssertIAreEqual eEngineOK iResult "the count ends OK"
+        Send AssertIAreEqual 0 (SizeOfArray(asLoaded)) "a workspace run loads no file into the editor"
+    End_Procedure
+
+    { Published = True }
+    Procedure GetTheWorkDone_ErrorsDuringTheRunGiveEngineError
+        tRefactorSettings RefactorSettings
+        String[] asFiles
+        Integer iResult
+
+        Get WritePlainFile to asFiles[0]
+        Get CountSettings asFiles False to RefactorSettings
+        Move False to RefactorSettings.bCountSourceLines
+        // The engine's error count, as its error handler leaves it after an error in the run.
+        Set Error_Count of ghoEngine to 1
+        Get GetTheWorkDone of ghoEngine RefactorSettings (oFakeEditor(Self)) to iResult
+        Set Error_Count of ghoEngine to 0
+        Send DeleteTestFiles
+
+        Send AssertIAreEqual eEngineError iResult "a run with errors ends with eEngineError"
+    End_Procedure
+
+    //---------------------------------------------------------------------------------------------
+    // StartWarning
+    //---------------------------------------------------------------------------------------------
+
+    { Published = True }
+    Procedure StartWarning_NoQuestionAnswersYes
+        tRefactorSettings RefactorSettings
+        String[] asFiles
+        Integer iResult
+
+        Move (psTestFolder(Self) + "dfr_engine_plain.pkg") to asFiles[0]
+        Get CountSettings asFiles False to RefactorSettings
+        Move False to RefactorSettings.bCountSourceLines
+        Move True  to RefactorSettings.bReadOnly
+        Move 1     to RefactorSettings.iSelectedFunctionTotal
+        Move False to RefactorSettings.bShowStartQuestion
+        Get StartWarning of ghoEngine RefactorSettings asFiles[0] to iResult
+        Send AssertIAreEqual MBR_Yes iResult "with the start question off the run goes ahead"
+    End_Procedure
+
+    { Published = True }
+    Procedure StartWarning_SingleFileNoQuestionAnswersYes
+        tRefactorSettings RefactorSettings
+        String[] asFiles
+        Integer iResult
+
+        Move (psTestFolder(Self) + "dfr_engine_plain.pkg") to asFiles[0]
+        Get CountSettings asFiles True to RefactorSettings
+        Move False to RefactorSettings.bCountSourceLines
+        Move 1     to RefactorSettings.iSelectedFunctionTotal
+        Move False to RefactorSettings.bShowStartQuestion
+        Get StartWarning of ghoEngine RefactorSettings asFiles[0] to iResult
+        Send AssertIAreEqual MBR_Yes iResult "a single-file run with the start question off goes ahead"
+    End_Procedure
+
+    { Published = True }
+    Procedure StartWarning_CountLinesNoQuestionAnswersYes
+        tRefactorSettings RefactorSettings
+        String[] asFiles
+        Integer iResult
+
+        Move (psTestFolder(Self) + "dfr_engine_plain.pkg") to asFiles[0]
+        Get CountSettings asFiles False to RefactorSettings
+        Move False to RefactorSettings.bShowStartQuestion
+        Get StartWarning of ghoEngine RefactorSettings asFiles[0] to iResult
+        Send AssertIAreEqual MBR_Yes iResult "a count run with the start question off goes ahead"
+    End_Procedure
+
+    // An emptied list (every file left the run at a gate) answers No - and reading element 0 of it was
+    // error 4509 until 2026-09-22. In batch mode the run ends with eEngineError and the reason.
+    { Published = True }
+    Procedure StartWarning_EmptyListInBatchModeExits
+        tRefactorSettings RefactorSettings
+        Integer iResult iExitCode
+        String sExitMessage
+        Boolean bOldBatch
+
+        Get pbBatchMode of ghoEngine to bOldBatch
+        Set piTestBatchExitCode of ghoApplication to -1
+        Set psTestBatchExitMessage of ghoApplication to ""
+        Set pbBatchMode of ghoEngine to True
+        Get StartWarning of ghoEngine RefactorSettings "" to iResult
+        Set pbBatchMode of ghoEngine to bOldBatch
+        Get piTestBatchExitCode of ghoApplication to iExitCode
+        Get psTestBatchExitMessage of ghoApplication to sExitMessage
+
+        Send AssertIAreEqual MBR_No iResult "an empty list does not start the run"
+        Send AssertIAreEqual eEngineError iExitCode "the batch run ends with eEngineError"
+        Send Assert (Pos("No folders selected", sExitMessage) > 0) "it says no folder was selected"
+    End_Procedure
+
+    { Published = True }
+    Procedure StartWarning_NoFilesInFoldersInBatchModeExits
+        tRefactorSettings RefactorSettings
+        Integer iResult iExitCode
+        String sExitMessage
+        Boolean bOldBatch
+
+        Move (psTestFolder(Self)) to RefactorSettings.FileData.asFolders[0]
+        Get pbBatchMode of ghoEngine to bOldBatch
+        Set piTestBatchExitCode of ghoApplication to -1
+        Set psTestBatchExitMessage of ghoApplication to ""
+        Set pbBatchMode of ghoEngine to True
+        Get StartWarning of ghoEngine RefactorSettings "" to iResult
+        Set pbBatchMode of ghoEngine to bOldBatch
+        Get piTestBatchExitCode of ghoApplication to iExitCode
+        Get psTestBatchExitMessage of ghoApplication to sExitMessage
+
+        Send AssertIAreEqual MBR_No iResult "no files does not start the run"
+        Send AssertIAreEqual eEngineError iExitCode "the batch run ends with eEngineError"
+        Send Assert (Pos("No files found", sExitMessage) > 0) "it says no file matched the folders and filter"
+    End_Procedure
+
+    //---------------------------------------------------------------------------------------------
+    // CollectSummary
+    //---------------------------------------------------------------------------------------------
+
+    // The SysFile counters CollectSummary reads, set for a test; and set back.
+    Procedure SetFileCounters Integer iFiles Integer iChanged Integer iLines
+        Reread SysFile
+        Move iFiles   to SysFile.iCountNumberOfFiles
+        Move iChanged to SysFile.iCountNumberOfChangedFiles
+        Move iLines   to SysFile.iCountNumberOfLines
+        SaveRecord SysFile
+        Unlock
+    End_Procedure
+
+    Procedure ReadFileCounters Integer ByRef iFiles Integer ByRef iChanged Integer ByRef iLines
+        Reread SysFile
+        Move SysFile.iCountNumberOfFiles        to iFiles
+        Move SysFile.iCountNumberOfChangedFiles to iChanged
+        Move SysFile.iCountNumberOfLines        to iLines
+        Unlock
+    End_Procedure
+
+    { Published = True }
+    Procedure CollectSummary_WorkspaceRunListsFilesFoldersAndTotals
+        tRefactorSettings RefactorSettings
+        String sText
+        Integer iFiles iChanged iLines
+        Boolean bOldMode
+
+        Move "*.pkg"  to RefactorSettings.sFileFilter
+        Move "C:\A\x.pkg" to RefactorSettings.FileData.asFullFileNames[0]
+        Move "C:\A\y.pkg" to RefactorSettings.FileData.asFullFileNames[1]
+        Move "C:\A"   to RefactorSettings.FileData.asFolders[0]
+        Send ReadFileCounters (&iFiles) (&iChanged) (&iLines)
+        Send SetFileCounters 2 1 0
+        Get pbWorkspaceMode of ghoApplication to bOldMode
+        Set pbWorkspaceMode of ghoApplication to True
+        Get CollectSummary of ghoEngine RefactorSettings False to sText
+        Set pbWorkspaceMode of ghoApplication to bOldMode
+        Send SetFileCounters iFiles iChanged iLines
+
+        Send Assert (Pos("File Filter: *.pkg", sText) > 0) "the file filter"
+        Send Assert (Pos("Files: 2", sText) > 0) "the number of files"
+        Send Assert (Pos("Folders: 1", sText) > 0) "the number of folders"
+        Send Assert (Pos("    C:\A\n", sText) > 0) "the folder itself, on a line of its own"
+        Send Assert (Pos("Total number of files changed: 1 out of 2 Files.", sText) > 0) "the totals line"
+        Send Assert (Pos("Process completed OK", sText) > 0) "the closing line"
+        Send Assert (Pos("bReadOnly = True", sText) = 0) "no read-only note on a writing run"
+    End_Procedure
+
+    { Published = True }
+    Procedure CollectSummary_SingleFileReadOnlyRun
+        tRefactorSettings RefactorSettings
+        String sText sOldFile
+        Integer iFiles iChanged iLines
+        Boolean bOldMode
+
+        Move True to RefactorSettings.bReadOnly
+        Send ReadFileCounters (&iFiles) (&iChanged) (&iLines)
+        Send SetFileCounters 1 0 0
+        Get pbWorkspaceMode of ghoApplication to bOldMode
+        Get psCurrentSourceFileName of ghoApplication to sOldFile
+        Set pbWorkspaceMode of ghoApplication to False
+        Set psCurrentSourceFileName of ghoApplication to "C:\A\single.pkg"
+        Get CollectSummary of ghoEngine RefactorSettings False to sText
+        Set pbWorkspaceMode of ghoApplication to bOldMode
+        Set psCurrentSourceFileName of ghoApplication to sOldFile
+        Send SetFileCounters iFiles iChanged iLines
+
+        Send Assert (Pos("Mode: Single file C:\A\single.pkg", sText) > 0) "the single file"
+        Send Assert (Pos("*No* changes were actually made", sText) > 0) "the read-only note"
+        Send Assert (Pos("Folders:", sText) = 0) "no folder list for a single file"
+    End_Procedure
+
+    { Published = True }
+    Procedure CollectSummary_CountRunGivesTheLineCount
+        tRefactorSettings RefactorSettings
+        String sText
+        Integer iFiles iChanged iLines
+        Boolean bOldMode
+
+        Move True to RefactorSettings.bCountSourceLines
+        Send ReadFileCounters (&iFiles) (&iChanged) (&iLines)
+        Send SetFileCounters 3 0 123
+        Get pbWorkspaceMode of ghoApplication to bOldMode
+        Set pbWorkspaceMode of ghoApplication to True
+        Get CollectSummary of ghoEngine RefactorSettings False to sText
+        Set pbWorkspaceMode of ghoApplication to bOldMode
+        Send SetFileCounters iFiles iChanged iLines
+
+        Send Assert (Pos("Number of files: 3", sText) > 0) "the number of files counted"
+        Send Assert (Pos("Total Number of Lines: 123", sText) > 0) "the number of lines"
+        Send Assert (Pos("*All other functions were ignored*", sText) > 0) "the count runs alone"
+        Send Assert (Pos("Selected Functions:", sText) = 0) "no function count for a count run"
+    End_Procedure
+
+    { Published = True }
+    Procedure CollectSummary_IniWarningsAreListed
+        tRefactorSettings RefactorSettings
+        String sText
+        String[] asWarnings asOldWarnings
+        Integer iFiles iChanged iLines
+        Boolean bOldMode
+
+        Move "Folder C:\Gone does not exist" to asWarnings[0]
+        Send ReadFileCounters (&iFiles) (&iChanged) (&iLines)
+        Send SetFileCounters 0 0 0
+        Get pbWorkspaceMode of ghoApplication to bOldMode
+        Get pasCmdLineIniWarnings of ghoApplication to asOldWarnings
+        Set pbWorkspaceMode of ghoApplication to True
+        Set pasCmdLineIniWarnings of ghoApplication to asWarnings
+        Get CollectSummary of ghoEngine RefactorSettings False to sText
+        Set pbWorkspaceMode of ghoApplication to bOldMode
+        Set pasCmdLineIniWarnings of ghoApplication to asOldWarnings
+        Send SetFileCounters iFiles iChanged iLines
+
+        Send Assert (Pos("COMMAND-LINE INI", sText) > 0) "the INI warnings header"
+        Send Assert (Pos("- Folder C:\Gone does not exist", sText) > 0) "the warning itself"
+    End_Procedure
+
+    { Published = True }
+    Procedure CollectSummary_ErrorsAreNamed
+        tRefactorSettings RefactorSettings
+        String sText
+        Integer iFiles iChanged iLines
+        Boolean bOldMode
+
+        Send ReadFileCounters (&iFiles) (&iChanged) (&iLines)
+        Send SetFileCounters 0 0 0
+        Get pbWorkspaceMode of ghoApplication to bOldMode
+        Set pbWorkspaceMode of ghoApplication to True
+        Set Error_Count of ghoEngine to 2
+        Get CollectSummary of ghoEngine RefactorSettings False to sText
+        Set Error_Count of ghoEngine to 0
+        Set pbWorkspaceMode of ghoApplication to bOldMode
+        Send SetFileCounters iFiles iChanged iLines
+
+        Send Assert (Pos("Process ended with: 2 Error(s)", sText) > 0) "the error count"
+    End_Procedure
+
+    // A run of All-Files functions only never enters the per-file loop, so its totals are 0 out of 0;
+    // the summary says why instead (2026-07-17).
+    { Published = True }
+    Procedure CollectSummary_AllFilesOnlyRunExplainsTheTotals
+        tRefactorSettings RefactorSettings
+        String sText
+        Integer iFiles iChanged iLines
+        Boolean bOldMode
+
+        Move "C:\A\x.pkg" to RefactorSettings.FileData.asFullFileNames[0]
+        Move 1 to RefactorSettings.iSelectedReportAllFunctions
+        Send ReadFileCounters (&iFiles) (&iChanged) (&iLines)
+        Send SetFileCounters 0 0 0
+        Get pbWorkspaceMode of ghoApplication to bOldMode
+        Set pbWorkspaceMode of ghoApplication to True
+        Get CollectSummary of ghoEngine RefactorSettings False to sText
+        Set pbWorkspaceMode of ghoApplication to bOldMode
+        Send SetFileCounters iFiles iChanged iLines
+
+        Send Assert (Pos("All-Files function type(s) only: 1 file(s) passed to them", sText) > 0) "the All-Files explanation"
+        Send Assert (Pos("Total number of files changed:", sText) = 0) "no 0-out-of-0 totals line"
+    End_Procedure
+
+End_Object

@@ -1,0 +1,587 @@
+//****************************************************************************
+// $Module type: Test fixture
+// $Module name: oRefactorEditorCommands-Tests
+// $Author     : Nils Svedmyr, RDC Tools International, <mailto:support@rdctools.com>
+// Web-site    : http://www.rdctools.com
+// Created     : 2026-12-08
+//
+// Description : Unit tests for the editor commands of cRefactorEditorCommands
+//               (cRefactorEditorCommands.pkg): ReIndentWholeFile and DropSelfFromHere, and
+//               LineWithoutStringsAndComments and OpenFile, which it inherits from
+//               cScintillaEditorBridge and cScintillaControl.
+//               Started from DFUnitTestBuilder's stubs.
+//
+// This code is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+// without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//****************************************************************************
+Use RefactorConstants.h.pkg
+Use cRefactorEditorCommands.pkg
+
+/* The commands talk to a live Scintilla window, and the console runner (-c) shows none: its own editor
+   (oTestCode_edt) is bound only in UI mode. So each test makes an editor of its own, inside a panel that
+   is never visible, and pages it: the window exists, nothing is shown. The panel is a child of this
+   fixture, not of the Desktop - the editor finds its DLL loader (oDllHandler) by delegation.
+
+   DropSelfFromHere asks before each change, in a modal dialog it reaches by name: oDropSelfConfirm_dg.
+   By the same delegation the editor finds the fixture's oDropSelfConfirm_dg below before the real one,
+   so a test gives the answer a user would click, and no dialog opens. */
+Object oRefactorEditorCommands_Tests is a cTestFixture
+    Set psFunctionName to "RefactorEditorCommands"
+
+    Property Handle phoPanel 0
+    Property Handle phoEditorUnderTest 0
+
+    // Stands in for the Drop Self question: answers piTestAnswer, and counts the questions.
+    Object oDropSelfConfirm_dg is a cObject
+        Property Integer piTestAnswer MBR_Cancel
+        Property Integer piQuestionCount 0
+        Property String  psLastQuestion ""
+
+        Function Ask String sQuestion Boolean bPadded Boolean bRemember Returns Integer
+            Set piQuestionCount to (piQuestionCount(Self) + 1)
+            Set psLastQuestion to sQuestion
+            Function_Return (piTestAnswer(Self))
+        End_Function
+    End_Object
+
+    Procedure Setup
+        Handle hoPanel hoEditor hoMainPanel hoMainWindow
+        // A Panel makes itself the program's main panel when it is created (Dfpanel.pkg's End_Construct_Object),
+        // and paging it may make it the desktop's main window. Both are put back once it is paged: else they
+        // point at this panel after TearDown destroys it - error 98 at the next switch to another program
+        // (OnDeactivateApp) and at the end of the run (Set Icon of phoMainPanel in UnitTests.src).
+        Get phoMainPanel of ghoApplication to hoMainPanel
+        Get Main_Window of Desktop to hoMainWindow
+        Get Create (RefClass(Panel)) to hoPanel
+        Set Visible_State of hoPanel to False
+        Set Size of hoPanel to 200 300
+        Get Create of hoPanel (RefClass(cRefactorEditorCommands)) to hoEditor
+        Set Size of hoEditor to 150 280
+        Set Location of hoEditor to 5 5
+        Send Page_Object of hoPanel True
+        Send Page_Object of hoEditor True
+        Set phoMainPanel of ghoApplication to hoMainPanel
+        // only when it changed: setting it brings the window to the front
+        If (Main_Window(Desktop) <> hoMainWindow) Begin
+            Set Main_Window of Desktop to hoMainWindow
+        End
+        Set phoPanel to hoPanel
+        Set phoEditorUnderTest to hoEditor
+        // The DataFlex language, as cRefactorScintillaEditor's SetLexer applies it when it pages: the
+        // indent comes from the lexer's fold levels, and a bare editor has no lexer.
+        Send ApplyLanguage of hoEditor
+        // Fold levels are computed only with folding on - in the editor that is the "left margin"
+        // setting, on by default (cRefactorScintillaEditor).
+        Send EnableFolding of hoEditor True
+        // Four spaces a level, no tabs.
+        Send EditorMessage of hoEditor SCI_SETUSETABS 0
+        Send EditorMessage of hoEditor SCI_SETTABWIDTH 4
+        Set piTestAnswer    of oDropSelfConfirm_dg to MBR_Cancel
+        Set piQuestionCount of oDropSelfConfirm_dg to 0
+        Set psLastQuestion  of oDropSelfConfirm_dg to ""
+    End_Procedure
+
+    Procedure TearDown
+        Handle hoPanel
+        Get phoPanel to hoPanel
+        If (hoPanel <> 0) Begin
+            Send Page_Object of hoPanel False
+            Send Destroy of hoPanel
+        End
+        Set phoPanel to 0
+        Set phoEditorUnderTest to 0
+        Send _InitializeFuncLib of ghoFuncLib
+    End_Procedure
+
+    // The editor's document: asLines, one per line, the caret on line iCaretLine (0-based).
+    Procedure SetEditorLines String[] asLines Integer iCaretLine
+        Handle hoEditor
+        String sText
+        Integer iLine
+        Get phoEditorUnderTest to hoEditor
+        Move "" to sText
+        For iLine from 0 to (SizeOfArray(asLines) - 1)
+            If (iLine > 0) ;
+                Move (sText + Character(13) + Character(10)) to sText
+            Move (sText + asLines[iLine]) to sText
+        Loop
+        Send SetDocumentText of hoEditor sText
+        Send GotoLineNumber of hoEditor iCaretLine
+    End_Procedure
+
+    Function EditorLines Returns String[]
+        Handle hoEditor
+        String[] asLines
+        Integer iLine iCount
+        Get phoEditorUnderTest to hoEditor
+        Get DocumentLineCount of hoEditor to iCount
+        For iLine from 0 to (iCount - 1)
+            Get LineText of hoEditor iLine to asLines[iLine]
+        Loop
+        Function_Return asLines
+    End_Function
+
+    // Each line of the document against asExpected: one assertion per line, and one for the count.
+    Procedure AssertEditorLines String[] asExpected String sWhat
+        String[] asLines
+        Integer iLine
+        String sActual
+        Get EditorLines to asLines
+        Send AssertIAreEqual (SizeOfArray(asExpected)) (SizeOfArray(asLines)) (sWhat + ": the number of lines")
+        For iLine from 0 to (SizeOfArray(asExpected) - 1)
+            Move "" to sActual
+            If (iLine < SizeOfArray(asLines)) ;
+                Move asLines[iLine] to sActual
+            Send AssertSAreEqual asExpected[iLine] sActual (sWhat + ": line " + String(iLine + 1))
+        Loop
+    End_Procedure
+
+    //---------------------------------------------------------------------------------------------
+    // ReIndentWholeFile
+    //---------------------------------------------------------------------------------------------
+
+    { Published = True }
+    Procedure ReIndentWholeFile_IndentsBlocks
+        String[] asIn asOut
+        Move "Procedure DfrTest"    to asIn[0]
+        Move "Move 1 to iBar"       to asIn[1]
+        Move "If (iBar = 1) Begin"  to asIn[2]
+        Move "Move 2 to iBar"       to asIn[3]
+        Move "End"                  to asIn[4]
+        Move "End_Procedure"        to asIn[5]
+        Send SetEditorLines asIn 0
+        Send ReIndentWholeFile of (phoEditorUnderTest(Self))
+        Move "Procedure DfrTest"            to asOut[0]
+        Move "    Move 1 to iBar"           to asOut[1]
+        Move "    If (iBar = 1) Begin"      to asOut[2]
+        Move "        Move 2 to iBar"       to asOut[3]
+        Move "    End"                      to asOut[4]
+        Move "End_Procedure"                to asOut[5]
+        Send AssertEditorLines asOut "block indent"
+    End_Procedure
+
+    { Published = True }
+    Procedure ReIndentWholeFile_TakesOutExtraIndent
+        String[] asIn asOut
+        Move "        Procedure DfrTest"           to asIn[0]
+        Move "            For iCount from 0 to 9"  to asIn[1]
+        Move "                    Move iCount to iX" to asIn[2]
+        Move "            Loop"                    to asIn[3]
+        Move "        End_Procedure"               to asIn[4]
+        Send SetEditorLines asIn 0
+        Send ReIndentWholeFile of (phoEditorUnderTest(Self))
+        Move "Procedure DfrTest"            to asOut[0]
+        Move "    For iCount from 0 to 9"   to asOut[1]
+        Move "        Move iCount to iX"    to asOut[2]
+        Move "    Loop"                     to asOut[3]
+        Move "End_Procedure"                to asOut[4]
+        Send AssertEditorLines asOut "extra indent removed"
+    End_Procedure
+
+    // A Use line is always at column 0, and a blank line stays blank.
+    { Published = True }
+    Procedure ReIndentWholeFile_UseLineAndBlankLine
+        String[] asIn asOut
+        Move "    Use Windows.pkg"  to asIn[0]
+        Move ""                     to asIn[1]
+        Move "Object oDfrTest is a cObject" to asIn[2]
+        Move "Property Integer piX 0" to asIn[3]
+        Move "End_Object"           to asIn[4]
+        Send SetEditorLines asIn 0
+        Send ReIndentWholeFile of (phoEditorUnderTest(Self))
+        Move "Use Windows.pkg"      to asOut[0]
+        Move ""                     to asOut[1]
+        Move "Object oDfrTest is a cObject" to asOut[2]
+        Move "    Property Integer piX 0" to asOut[3]
+        Move "End_Object"           to asOut[4]
+        Send AssertEditorLines asOut "Use line and blank line"
+    End_Procedure
+
+    // An If whose command is on the next line indents that line one level more.
+    { Published = True }
+    Procedure ReIndentWholeFile_ContinuedIfIndentsTheNextLine
+        String[] asIn asOut
+        Move "Procedure DfrTest"    to asIn[0]
+        Move "If (iBar = 1) ;"      to asIn[1]
+        Move "Move 2 to iBar"       to asIn[2]
+        Move "Move 3 to iBar"       to asIn[3]
+        Move "End_Procedure"        to asIn[4]
+        Send SetEditorLines asIn 0
+        Send ReIndentWholeFile of (phoEditorUnderTest(Self))
+        Move "Procedure DfrTest"            to asOut[0]
+        Move "    If (iBar = 1) ;"          to asOut[1]
+        Move "        Move 2 to iBar"       to asOut[2]
+        Move "    Move 3 to iBar"           to asOut[3]
+        Move "End_Procedure"                to asOut[4]
+        Send AssertEditorLines asOut "continued If"
+    End_Procedure
+
+    /* The lines of a #COMMAND macro are what it expands to: ReIndentWholeFile means to leave them as
+       written (LineOpensOrContinuesCommandMacro). The DataFlex lexer folds no "#" line - #COMMAND and
+       #IFDEF stay at level 0 (ApplyLanguage, folding on; measured here, also with
+       fold.dataflex.compilerlist set) - so that test reads the line's text, not its fold header. */
+    { Published = True }
+    Procedure ReIndentWholeFile_LeavesMacroBodyAlone
+        String[] asIn
+        Move "#COMMAND DfrTestCmd"  to asIn[0]
+        // "!" + a letter in a command's argument is macro syntax to the compiler, even inside a string.
+        Move ("  " + Character(33) + "A ;")     to asIn[1]
+        Move ("      " + Character(33) + "B")   to asIn[2]
+        Move "#ENDCOMMAND"          to asIn[3]
+        Send SetEditorLines asIn 0
+        Send ReIndentWholeFile of (phoEditorUnderTest(Self))
+        Send AssertEditorLines asIn "macro body untouched"
+    End_Procedure
+
+    /* The block depth comes from the lexer's fold levels, and the lexer computes them only while
+       folding is on - in the editor, the Editor Settings "scope margin" checkbox (pbLeftMargin). With it
+       off, every fold level is 0. The re-indent hotkey and the EditorReIndent refactoring function both
+       come here, so ReIndentWholeFile turns the lexer's fold property on while it runs: with the margin
+       off, a whole workspace run used to move every line to column 0. */
+    { Published = True }
+    Procedure ReIndentWholeFile_IndentsWithTheScopeMarginOff
+        String[] asIn asOut
+        Send EnableFolding of (phoEditorUnderTest(Self)) False
+        Move "Procedure DfrTest"    to asIn[0]
+        Move "Move 1 to iBar"       to asIn[1]
+        Move "End_Procedure"        to asIn[2]
+        Send SetEditorLines asIn 0
+        Send ReIndentWholeFile of (phoEditorUnderTest(Self))
+        Move "Procedure DfrTest"            to asOut[0]
+        Move "    Move 1 to iBar"           to asOut[1]
+        Move "End_Procedure"                to asOut[2]
+        Send AssertEditorLines asOut "indent with the margin off"
+    End_Procedure
+
+    //---------------------------------------------------------------------------------------------
+    // LineWithoutStringsAndComments (cScintillaEditorBridge, inherited)
+    //---------------------------------------------------------------------------------------------
+
+    // The editor's one line sLine, blanked.
+    Function BlankedLine String sLine Returns String
+        String[] asLines
+        String sBlanked
+        Move sLine to asLines[0]
+        Send SetEditorLines asLines 0
+        Get LineWithoutStringsAndComments of (phoEditorUnderTest(Self)) 0 to sBlanked
+        Function_Return sBlanked
+    End_Function
+
+    { Published = True }
+    Procedure LineWithoutStrings_PlainLineUnchanged
+        Send AssertSAreEqual "Send DfrFoo of oBar" (BlankedLine(Self, "Send DfrFoo of oBar   ")) "only the trailing blanks go"
+    End_Procedure
+
+    // Quoted text, quotes included, becomes underscores - the columns stay where they were.
+    { Published = True }
+    Procedure LineWithoutStrings_DoubleQuotedTextBlanked
+        Send AssertSAreEqual "Move ________ to sText" (BlankedLine(Self, 'Move "(Self)" to sText')) "double quotes"
+    End_Procedure
+
+    { Published = True }
+    Procedure LineWithoutStrings_SingleQuotedTextBlanked
+        Send AssertSAreEqual "Move ++++++++ to sText" (BlankedLine(Self, "Move '(Self)' to sText")) "single quotes"
+    End_Procedure
+
+    { Published = True }
+    Procedure LineWithoutStrings_CommentTailDropped
+        Send AssertSAreEqual "Move 1 to iBar" (BlankedLine(Self, "Move 1 to iBar // (Self)")) "the comment"
+    End_Procedure
+
+    { Published = True }
+    Procedure LineWithoutStrings_SlashesInAStringAreNotAComment
+        Send AssertSAreEqual "Move __________ to sUrl" (BlankedLine(Self, 'Move "http://x" to sUrl')) "// inside a string"
+    End_Procedure
+
+    { Published = True }
+    Procedure LineWithoutStrings_TabBecomesOneSpace
+        Send AssertSAreEqual "Move 1 to iBar" (BlankedLine(Self, ("Move" + Character(9) + "1 to iBar"))) "a tab is one column"
+    End_Procedure
+
+    // A double quote inside single quotes - '"', the usual way to write one - is part of the string.
+    { Published = True }
+    Procedure LineWithoutStrings_DoubleQuoteInsideSingleQuotes
+        Send AssertSAreEqual "Move +++ to sQuote" (BlankedLine(Self, "Move '" + '"' + "' to sQuote")) "the code after the string survives"
+    End_Procedure
+
+    // ...and a single quote inside double quotes, as in "it's", likewise.
+    { Published = True }
+    Procedure LineWithoutStrings_SingleQuoteInsideDoubleQuotes
+        Send AssertSAreEqual "Move ______ to sText" (BlankedLine(Self, 'Move "it' + "'" + 's" to sText // x')) "the comment after the string goes"
+    End_Procedure
+
+    //---------------------------------------------------------------------------------------------
+    // OpenFile (cScintillaControl, inherited)
+    //---------------------------------------------------------------------------------------------
+
+    // A two-line file in TEMP: UTF-8 with a BOM when bUtf8, else single-byte with none; sLineBreak between.
+    Function WriteOpenFileTest Boolean bUtf8 String sLineBreak Returns String
+        String[] asLines
+        String sFile
+        Boolean bOk
+        Move (vFolderFormat(vGetTempPath(Desktop)) + "dfr_test_openfile.pkg") to sFile
+        Move "Procedure DfrOpen" to asLines[0]
+        Move "End_Procedure"     to asLines[1]
+        Move (rfWriteEncodedFileFromStringArray(&asLines, sFile, sLineBreak, bUtf8)) to bOk
+        Send Assert bOk ("could not write " + sFile)
+        Function_Return sFile
+    End_Function
+
+    { Published = True }
+    Procedure OpenFile_MissingFileIsFalse
+        Boolean bOk
+        Get OpenFile of (phoEditorUnderTest(Self)) (vFolderFormat(vGetTempPath(Desktop)) + "dfr_no_such_file.pkg") to bOk
+        Send AssertFalse bOk "a file that is not there does not open"
+    End_Procedure
+
+    // The BOM decides UTF-8 mode, is remembered for the save, and never enters the buffer.
+    { Published = True }
+    Procedure OpenFile_Utf8BomFile
+        Handle hoEditor
+        String sFile sLine
+        Boolean bOk bUtf8 bOem bBom
+        Integer iLines iRetval
+        Get phoEditorUnderTest to hoEditor
+        Get WriteOpenFileTest True (Character(13) + Character(10)) to sFile
+        Get OpenFile of hoEditor sFile to bOk
+        Get pbUtf8Mode   of hoEditor to bUtf8
+        Get pbOemMode    of hoEditor to bOem
+        Get pbHasUtf8BOM of hoEditor to bBom
+        Get DocumentLineCount of hoEditor to iLines
+        Get LineText of hoEditor 0 to sLine
+        Get vDeleteFile sFile to iRetval
+        Send Assert bOk "it opens"
+        Send Assert bUtf8 "UTF-8 mode"
+        Send AssertFalse bOem "not OEM mode"
+        Send Assert bBom "the BOM is remembered"
+        Send AssertIAreEqual 2 iLines "two lines"
+        Send AssertSAreEqual "Procedure DfrOpen" sLine "the first line, without the BOM"
+    End_Procedure
+
+    // No BOM is OEM mode - and the mode is reset after a UTF-8 file (it used to stick).
+    { Published = True }
+    Procedure OpenFile_NoBomAfterBomIsOem
+        Handle hoEditor
+        String sFile
+        Boolean bOk bUtf8 bOem bBom
+        Integer iRetval
+        Get phoEditorUnderTest to hoEditor
+        Get WriteOpenFileTest True (Character(13) + Character(10)) to sFile
+        Get OpenFile of hoEditor sFile to bOk
+        Get WriteOpenFileTest False (Character(13) + Character(10)) to sFile
+        Get OpenFile of hoEditor sFile to bOk
+        Get pbUtf8Mode   of hoEditor to bUtf8
+        Get pbOemMode    of hoEditor to bOem
+        Get pbHasUtf8BOM of hoEditor to bBom
+        Get vDeleteFile sFile to iRetval
+        Send Assert bOk "it opens"
+        Send AssertFalse bUtf8 "not UTF-8 mode"
+        Send Assert bOem "OEM mode"
+        Send AssertFalse bBom "no BOM remembered"
+    End_Procedure
+
+    // Newly typed line ends follow the file's own: LF for an LF file, CR+LF for a CR+LF one.
+    { Published = True }
+    Procedure OpenFile_LineEndModeFollowsTheFile
+        Handle hoEditor
+        String sFile
+        Boolean bOk
+        Integer iLfMode iCrLfMode iLines iRetval
+        Get phoEditorUnderTest to hoEditor
+        Get WriteOpenFileTest False (Character(10)) to sFile
+        Get OpenFile of hoEditor sFile to bOk
+        Get EditorMessage of hoEditor SCI_GETEOLMODE to iLfMode
+        Get DocumentLineCount of hoEditor to iLines
+        Get WriteOpenFileTest False (Character(13) + Character(10)) to sFile
+        Get OpenFile of hoEditor sFile to bOk
+        Get EditorMessage of hoEditor SCI_GETEOLMODE to iCrLfMode
+        Get vDeleteFile sFile to iRetval
+        Send AssertIAreEqual SC_EOL_LF iLfMode "an LF file"
+        Send AssertIAreEqual 2 iLines "the LF file's two lines"
+        Send AssertIAreEqual SC_EOL_CRLF iCrLfMode "a CR+LF file"
+    End_Procedure
+
+    // An opened document is clean, with nothing to undo - whatever was edited before it.
+    { Published = True }
+    Procedure OpenFile_LeavesTheDocumentClean
+        Handle hoEditor
+        String sFile
+        String[] asLines
+        Boolean bOk
+        Integer iModified iCanUndo iRetval
+        Get phoEditorUnderTest to hoEditor
+        Move "Move 1 to iBar" to asLines[0]
+        Send SetEditorLines asLines 0
+        Get WriteOpenFileTest False (Character(13) + Character(10)) to sFile
+        Get OpenFile of hoEditor sFile to bOk
+        Get EditorMessage of hoEditor SCI_GETMODIFY to iModified
+        Get EditorMessage of hoEditor SCI_CANUNDO to iCanUndo
+        Get vDeleteFile sFile to iRetval
+        Send AssertIAreEqual 0 iModified "not modified"
+        Send AssertIAreEqual 0 iCanUndo "nothing to undo"
+    End_Procedure
+
+    { Published = True }
+    Procedure OpenFile_EmptyFileOpens
+        Handle hoEditor
+        String sFile sText
+        String[] asNone
+        Boolean bOk
+        Integer iLines iRetval
+        Get phoEditorUnderTest to hoEditor
+        Move (vFolderFormat(vGetTempPath(Desktop)) + "dfr_test_openfile.pkg") to sFile
+        Move (rfWriteEncodedFileFromStringArray(&asNone, sFile, (Character(13) + Character(10)), False)) to bOk
+        Get OpenFile of hoEditor sFile to bOk
+        Get DocumentLineCount of hoEditor to iLines
+        Get LineText of hoEditor 0 to sText
+        Get vDeleteFile sFile to iRetval
+        Send Assert bOk "an empty file opens"
+        Send AssertIAreEqual 1 iLines "one empty line"
+        Send AssertSAreEqual "" sText "nothing in it"
+    End_Procedure
+
+    //---------------------------------------------------------------------------------------------
+    // DropSelfFromHere
+    //---------------------------------------------------------------------------------------------
+
+    { Published = True }
+    Procedure DropSelfFromHere_NoSelfNoQuestion
+        String[] asIn
+        Move "Send DfrFoo of oBar"  to asIn[0]
+        Move "Move 1 to iBar"       to asIn[1]
+        Send SetEditorLines asIn 0
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Send AssertIAreEqual 0 (piQuestionCount(oDropSelfConfirm_dg(Self))) "nothing to ask about"
+        Send AssertEditorLines asIn "unchanged"
+    End_Procedure
+
+    { Published = True }
+    Procedure DropSelfFromHere_YesDropsSelfFromSend
+        String[] asIn asOut
+        Move "Send DfrFoo of (oBar(Self)) 1" to asIn[0]
+        Send SetEditorLines asIn 0
+        Set piTestAnswer of oDropSelfConfirm_dg to MBR_Yes
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Move "Send DfrFoo of oBar 1" to asOut[0]
+        Send AssertIAreEqual 1 (piQuestionCount(oDropSelfConfirm_dg(Self))) "asked once"
+        Send Assert (Pos("'(oBar(Self))' with 'oBar'", psLastQuestion(oDropSelfConfirm_dg(Self))) > 0) ("the question names both: " + psLastQuestion(oDropSelfConfirm_dg(Self)))
+        Send AssertEditorLines asOut "Self dropped"
+    End_Procedure
+
+    // Padded: eight spaces after the object keep what follows where it was.
+    { Published = True }
+    Procedure DropSelfFromHere_PaddedKeepsTheColumns
+        String[] asIn asOut
+        Move "Send DfrFoo of (oBar(Self)) 1" to asIn[0]
+        Send SetEditorLines asIn 0
+        Set piTestAnswer of oDropSelfConfirm_dg to (MBR_Yes + CI_DropSelfPadded)
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Move "Send DfrFoo of oBar         1" to asOut[0]
+        Send AssertEditorLines asOut "Self dropped, padded"
+    End_Procedure
+
+    { Published = True }
+    Procedure DropSelfFromHere_GetAndSetToo
+        String[] asIn asOut
+        Move "Get Value of (oForm(Self)) to sValue" to asIn[0]
+        Move "Set Value of (oForm(Self)) to sValue" to asIn[1]
+        Send SetEditorLines asIn 0
+        Set piTestAnswer of oDropSelfConfirm_dg to MBR_Yes
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Move "Get Value of oForm to sValue" to asOut[0]
+        Move "Set Value of oForm to sValue" to asOut[1]
+        Send AssertIAreEqual 2 (piQuestionCount(oDropSelfConfirm_dg(Self))) "asked for each line"
+        Send AssertEditorLines asOut "Self dropped from Get and Set"
+    End_Procedure
+
+    { Published = True }
+    Procedure DropSelfFromHere_NoLeavesTheLine
+        String[] asIn
+        Move "Send DfrFoo of (oBar(Self))" to asIn[0]
+        Send SetEditorLines asIn 0
+        Set piTestAnswer of oDropSelfConfirm_dg to MBR_No
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Send AssertIAreEqual 1 (piQuestionCount(oDropSelfConfirm_dg(Self))) "asked once"
+        Send AssertEditorLines asIn "unchanged"
+    End_Procedure
+
+    { Published = True }
+    Procedure DropSelfFromHere_CancelStopsAtTheFirst
+        String[] asIn
+        Move "Send DfrFoo of (oBar(Self))" to asIn[0]
+        Move "Send DfrFoo of (oBaz(Self))" to asIn[1]
+        Send SetEditorLines asIn 0
+        Set piTestAnswer of oDropSelfConfirm_dg to MBR_Cancel
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Send AssertIAreEqual 1 (piQuestionCount(oDropSelfConfirm_dg(Self))) "no question after the cancel"
+        Send AssertEditorLines asIn "unchanged"
+    End_Procedure
+
+    // A remembered answer is used for the same object again, without asking.
+    { Published = True }
+    Procedure DropSelfFromHere_RememberedAnswerIsNotAskedAgain
+        String[] asIn asOut
+        Move "Send DfrFoo of (oBar(Self))" to asIn[0]
+        Move "Send DfrBaz of (oBar(Self))" to asIn[1]
+        Send SetEditorLines asIn 0
+        Set piTestAnswer of oDropSelfConfirm_dg to (MBR_Yes + CI_DropSelfRemember)
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Move "Send DfrFoo of oBar" to asOut[0]
+        Move "Send DfrBaz of oBar" to asOut[1]
+        Send AssertIAreEqual 1 (piQuestionCount(oDropSelfConfirm_dg(Self))) "asked once for both"
+        Send AssertEditorLines asOut "both changed"
+    End_Procedure
+
+    // Dropping Self from Parent changes what it means: never offered.
+    { Published = True }
+    Procedure DropSelfFromHere_ParentIsNeverOffered
+        String[] asIn
+        Move "Send DfrFoo of (Parent(Self))" to asIn[0]
+        Send SetEditorLines asIn 0
+        Set piTestAnswer of oDropSelfConfirm_dg to MBR_Yes
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Send AssertIAreEqual 0 (piQuestionCount(oDropSelfConfirm_dg(Self))) "not asked"
+        Send AssertEditorLines asIn "unchanged"
+    End_Procedure
+
+    // A bare (Self), with no object around it, has nothing to drop to.
+    { Published = True }
+    Procedure DropSelfFromHere_BareSelfIsNotOffered
+        String[] asIn
+        Move "Send DfrFoo to (Self)" to asIn[0]
+        Send SetEditorLines asIn 0
+        Set piTestAnswer of oDropSelfConfirm_dg to MBR_Yes
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Send AssertIAreEqual 0 (piQuestionCount(oDropSelfConfirm_dg(Self))) "not asked"
+        Send AssertEditorLines asIn "unchanged"
+    End_Procedure
+
+    // (Self) in a string or a comment is text, not code.
+    { Published = True }
+    Procedure DropSelfFromHere_StringsAndCommentsAreSkipped
+        String[] asIn
+        Move 'Send DfrFoo of oBar "(oBaz(Self))"' to asIn[0]
+        Move "// Send DfrFoo of (oBar(Self))"     to asIn[1]
+        Send SetEditorLines asIn 0
+        Set piTestAnswer of oDropSelfConfirm_dg to MBR_Yes
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Send AssertIAreEqual 0 (piQuestionCount(oDropSelfConfirm_dg(Self))) "not asked"
+        Send AssertEditorLines asIn "unchanged"
+    End_Procedure
+
+    // "From here": the lines above the caret are left alone.
+    { Published = True }
+    Procedure DropSelfFromHere_StartsAtTheCaretLine
+        String[] asIn asOut
+        Move "Send DfrFoo of (oBar(Self))" to asIn[0]
+        Move "Send DfrFoo of (oBaz(Self))" to asIn[1]
+        Send SetEditorLines asIn 1
+        Set piTestAnswer of oDropSelfConfirm_dg to MBR_Yes
+        Send DropSelfFromHere of (phoEditorUnderTest(Self))
+        Move "Send DfrFoo of (oBar(Self))" to asOut[0]
+        Move "Send DfrFoo of oBaz"         to asOut[1]
+        Send AssertIAreEqual 1 (piQuestionCount(oDropSelfConfirm_dg(Self))) "asked only about the caret line"
+        Send AssertEditorLines asOut "only from the caret down"
+    End_Procedure
+
+End_Object
