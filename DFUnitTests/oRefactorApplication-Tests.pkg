@@ -1,0 +1,891 @@
+// Unit tests for AppSrc\cRefactorApplication.pkg - the methods no other test calls (DFUnitTestBuilder stubs, filled in).
+//
+// The test program's application object is a plain cApplication, so these tests Create a real cRefactorApplication.
+// A cApplication takes ghoApplication over in its Construct_Object, and its End_Construct_Object points the function
+// library at the installed DataFlex's language files and re-opens Config.ws. NewSubject therefore puts ghoApplication
+// straight back, and Setup / TearDown put DF_OPEN_PATH and the function library's language folder back. The methods
+// that ask "ghoApplication" for something (_WorkspaceProgramsSplit) run with the subject as ghoApplication for the
+// length of the call only (AsTheApp / NotTheApp).
+//
+// Every test works in its own folder under %TEMP%, removed again in TearDown.
+Use cRefactorApplication.pkg
+Use RefactorFileIO.pkg
+
+Object oRefactorApplication_Tests is a cTestFixture
+
+    Property String psSavedOpenPath ""
+    Property String psSavedLangPkg ""
+    Property Handle phoSavedApp 0
+
+    Function TestRoot Returns String
+        Function_Return (vFolderFormat(vGetTempPath(Desktop)) + "DFRefactorTests_RefactorApp\")
+    End_Function
+
+    Procedure Setup
+        String sPath
+        Get_Attribute DF_OPEN_PATH to sPath
+        Set psSavedOpenPath to sPath
+        Get psLangPkgFolder of ghoFuncLib to sPath
+        Set psSavedLangPkg to sPath
+        Set phoSavedApp to ghoApplication
+    End_Procedure
+
+    Procedure TearDown
+        String sPath
+        Boolean bOk
+        Move (phoSavedApp(Self)) to ghoApplication
+        Set_Attribute DF_OPEN_PATH to (psSavedOpenPath(Self))
+        Get psLangPkgFolder of ghoFuncLib to sPath
+        If (sPath <> psSavedLangPkg(Self)) Begin
+            Set psLangPkgFolder of ghoFuncLib to (psSavedLangPkg(Self))
+            Send _AddAllKeyWords of ghoFuncLib
+        End
+        Move (rfRemoveFolderTree(TestRoot(Self))) to bOk
+    End_Procedure
+
+    // A real cRefactorApplication, with ghoApplication left as it was.
+    Function NewSubject Returns Handle
+        Handle hoSubject
+        Get Create (RefClass(cRefactorApplication)) to hoSubject
+        Move (phoSavedApp(Self)) to ghoApplication
+        Function_Return hoSubject
+    End_Function
+
+    Procedure AsTheApp Handle hoSubject
+        Move hoSubject to ghoApplication
+    End_Procedure
+
+    Procedure NotTheApp
+        Move (phoSavedApp(Self)) to ghoApplication
+    End_Procedure
+
+    // Writes one line into sFile, making its folder first.
+    Procedure WriteTestFile String sFile String sLine
+        String[] asLines
+        Boolean bOk
+        Move (rfDirectoryCreateEx(sFile, True)) to bOk
+        Move sLine to asLines[0]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sFile C_NewLine False to bOk
+        Send Assert bOk ("Could not write the test file " + sFile)
+    End_Procedure
+
+    // ---- AllSourceFiles ----------------------------------------------------------------------------------------
+
+    // Only the files the filter names are collected - a comma in the filter works as ";", and
+    // LoginEncryptionKey.inc is never collected - sorted without regard to case; a folder that gave
+    // nothing is named in pasEmptyFolders.
+    { Published = True }
+    Procedure Test_AllSourceFiles
+        Handle hoSubject
+        String sRoot sSrc sEmpty
+        String[] asFolders asEmpty
+        Boolean bOk
+        tRefactorFiles uResult
+
+        Get TestRoot to sRoot
+        Move (sRoot + "Src\") to sSrc
+        Move (sRoot + "Empty\") to sEmpty
+        Send WriteTestFile (sSrc + "b.vw") "Use Windows.pkg"
+        Send WriteTestFile (sSrc + "A.pkg") "Use Windows.pkg"
+        Send WriteTestFile (sSrc + "notes.txt") "Not DataFlex"
+        Send WriteTestFile (sSrc + "LoginEncryptionKey.inc") "Define C_Key for 1"
+        Move (rfDirectoryCreateEx(sEmpty, False)) to bOk
+        Move sSrc to asFolders[0]
+        Move sEmpty to asFolders[1]
+
+        Get NewSubject to hoSubject
+        Get AllSourceFiles of hoSubject asFolders "*.pkg,*.vw,*.inc" to uResult
+        Get pasEmptyFolders of hoSubject to asEmpty
+        Send Destroy of hoSubject
+
+        Send AssertIAreEqual 2 (SizeOfArray(uResult.asFullFileNames)) "two of the four files are in the filter"
+        If (SizeOfArray(uResult.asFullFileNames) = 2) Begin
+            Send AssertSAreEqual (sSrc + "A.pkg") uResult.asFullFileNames[0] "A.pkg sorts before b.vw, case ignored"
+            Send AssertSAreEqual (sSrc + "b.vw") uResult.asFullFileNames[1] "b.vw second"
+        End
+        Send AssertIAreEqual 2 (SizeOfArray(uResult.asFolders)) "the folders come back as given"
+        Send AssertIAreEqual 1 (SizeOfArray(asEmpty)) "one folder gave nothing"
+        If (SizeOfArray(asEmpty) = 1) ;
+            Send AssertSAreEqual sEmpty asEmpty[0] "the empty folder is named"
+    End_Procedure
+
+    // No folder at all: the current source file is the one file, its folder the one folder.
+    { Published = True }
+    Procedure Test_AllSourceFiles_NoFolders
+        Handle hoSubject
+        String[] asFolders
+        tRefactorFiles uResult
+
+        Get NewSubject to hoSubject
+        Set psCurrentSourceFileName of hoSubject to "C:\Some\Folder\Order.vw"
+        Get AllSourceFiles of hoSubject asFolders "*.vw" to uResult
+        Send Destroy of hoSubject
+
+        Send AssertIAreEqual 1 (SizeOfArray(uResult.asFullFileNames)) "one file"
+        If (SizeOfArray(uResult.asFullFileNames) = 1) ;
+            Send AssertSAreEqual "C:\Some\Folder\Order.vw" uResult.asFullFileNames[0] "the current source file"
+        Send AssertIAreEqual 1 (SizeOfArray(uResult.asFolders)) "one folder"
+        If (SizeOfArray(uResult.asFolders) = 1) ;
+            Send AssertSAreEqual "C:\Some\Folder\" uResult.asFolders[0] "the current source file's folder"
+    End_Procedure
+
+    // ---- UpdateWorkspaceSelectorDisplay ------------------------------------------------------------------------
+    // Only the no-workspace path is tested. A file name that does not exist shows an Info_Box (a window that waits for
+    // a click), and one that does exist is written into the registry's recent-workspaces list - the real
+    // DFRefactor's list - so neither can run here.
+
+    // No workspace: the workspace and its home are cleared.
+    { Published = True }
+    Procedure Test_UpdateWorkspaceSelectorDisplay_NoWorkspace
+        Handle hoSubject
+        String sSws sHome
+
+        Get NewSubject to hoSubject
+        Set psHomeTarget of hoSubject to "C:\Some\Workspace\"
+        Send UpdateWorkspaceSelectorDisplay of hoSubject ""
+        Get psSWSFile of hoSubject to sSws
+        Get psHomeTarget of hoSubject to sHome
+        Send Destroy of hoSubject
+
+        Send AssertSAreEqual "" sSws "no workspace file"
+        Send AssertSAreEqual "" sHome "no workspace home"
+    End_Procedure
+
+    // ---- AllBackupFolderFiles ----------------------------------------------------------------------------------
+
+    // Every file under <home>\DFRefactor_Backup, in every subfolder, with its folder in sPath - except the summary
+    // log, the *.log.txt files and the *.bat files DFRefactor writes there itself.
+    { Published = True }
+    Procedure Test_AllBackupFolderFiles
+        Handle hoSubject
+        String sRoot sBackup sSub
+        String[] asNames
+        Integer iFile iFiles
+        tRFSearchResult[] auResult
+
+        Get TestRoot to sRoot
+        Move (sRoot + CS_BackupFolder + "\") to sBackup
+        Move (sBackup + "E\Work\") to sSub
+        Send WriteTestFile (sBackup + "Order.vw") "Use Windows.pkg"
+        Send WriteTestFile (sBackup + CS_SummaryLogfileName) "log"
+        Send WriteTestFile (sBackup + "Unused.log.txt") "log"
+        Send WriteTestFile (sBackup + "MoveUnusedSourceFiles.bat") "rem"
+        Send WriteTestFile (sSub + "Customer.dd") "Use DataDict.pkg"
+
+        Get NewSubject to hoSubject
+        Set psHomeTarget of hoSubject to sRoot
+        Get AllBackupFolderFiles of hoSubject to auResult
+        Send Destroy of hoSubject
+
+        Move (SizeOfArray(auResult) - 1) to iFiles
+        For iFile from 0 to iFiles
+            Move (auResult[iFile].sPath + auResult[iFile].sFilename) to asNames[iFile]
+        Loop
+        Move (SortArray(asNames, Desktop, RefFunc(DFSTRICMP))) to asNames
+        Send AssertIAreEqual 2 (SizeOfArray(asNames)) "the two backed-up files, not the three DFRefactor files"
+        If (SizeOfArray(asNames) = 2) Begin
+            Send AssertSAreEqual (sSub + "Customer.dd") asNames[0] "the file in the subfolder, with its folder"
+            Send AssertSAreEqual (sBackup + "Order.vw") asNames[1] "the file in the backup folder, with its folder"
+        End
+    End_Procedure
+
+    // No backup folder: nothing.
+    { Published = True }
+    Procedure Test_AllBackupFolderFiles_NoBackupFolder
+        Handle hoSubject
+        Boolean bOk
+        tRFSearchResult[] auResult
+
+        Move (rfDirectoryCreateEx(TestRoot(Self), False)) to bOk
+        Get NewSubject to hoSubject
+        Set psHomeTarget of hoSubject to (TestRoot(Self))
+        Get AllBackupFolderFiles of hoSubject to auResult
+        Send Destroy of hoSubject
+
+        Send AssertIAreEqual 0 (SizeOfArray(auResult)) "no backup folder, no files"
+    End_Procedure
+
+    // ---- _WorkspaceProgramsSplit -------------------------------------------------------------------------------
+
+    // A .sws that is not the open workspace: its programs are looked for in AppSrc beside it, then in its home; one
+    // written with a folder is resolved as written.
+    Procedure WriteTestSws String sSws
+        String[] asLines
+        Boolean bOk
+        Move (rfDirectoryCreateEx(sSws, True)) to bOk
+        Move '{' to asLines[0]
+        Move '    "df": 26.0,' to asLines[1]
+        Move '    "projects": [' to asLines[2]
+        Move '        "InAppSrc.src",' to asLines[3]
+        Move '        "InHome.src",' to asLines[4]
+        Move '        "Missing.src",' to asLines[5]
+        Move '        "Sub/Deep.src",' to asLines[6]
+        Move '        "Sub/Gone.src"' to asLines[7]
+        Move '    ]' to asLines[8]
+        Move '}' to asLines[9]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sSws C_NewLine False to bOk
+        Send Assert bOk ("Could not write the test workspace " + sSws)
+    End_Procedure
+
+    Procedure WriteTestPrograms String sRoot
+        Send WriteTestFile (sRoot + "AppSrc\InAppSrc.src") "Use DFAllEnt.pkg"
+        Send WriteTestFile (sRoot + "InHome.src") "Use DFAllEnt.pkg"
+        Send WriteTestFile (sRoot + "Sub\Deep.src") "Use DFAllEnt.pkg"
+    End_Procedure
+
+    { Published = True }
+    Procedure Test__WorkspaceProgramsSplit_OnDisk
+        Handle hoSubject
+        String sRoot sSws
+        String[] asResult
+
+        Get TestRoot to sRoot
+        Move (sRoot + "Test.sws") to sSws
+        Send WriteTestSws sSws
+        Send WriteTestPrograms sRoot
+
+        Get NewSubject to hoSubject
+        Send AsTheApp hoSubject
+        Get _WorkspaceProgramsSplit of hoSubject sSws True to asResult
+        Send NotTheApp
+        Send Destroy of hoSubject
+
+        Send AssertIAreEqual 3 (SizeOfArray(asResult)) "three of the five programs are on disk"
+        If (SizeOfArray(asResult) = 3) Begin
+            Send AssertSAreEqual "InAppSrc.src" asResult[0] "found in AppSrc"
+            Send AssertSAreEqual "InHome.src" asResult[1] "found in the home"
+            Send AssertSAreEqual "Sub/Deep.src" asResult[2] "written with a folder, found there"
+        End
+    End_Procedure
+
+    { Published = True }
+    Procedure Test__WorkspaceProgramsSplit_NotOnDisk
+        Handle hoSubject
+        String sRoot sSws
+        String[] asResult
+
+        Get TestRoot to sRoot
+        Move (sRoot + "Test.sws") to sSws
+        Send WriteTestSws sSws
+        Send WriteTestPrograms sRoot
+
+        Get NewSubject to hoSubject
+        Send AsTheApp hoSubject
+        Get _WorkspaceProgramsSplit of hoSubject sSws False to asResult
+        Send NotTheApp
+        Send Destroy of hoSubject
+
+        Send AssertIAreEqual 2 (SizeOfArray(asResult)) "two of the five programs are not on disk"
+        If (SizeOfArray(asResult) = 2) Begin
+            Send AssertSAreEqual "Missing.src" asResult[0] "found nowhere"
+            Send AssertSAreEqual "Sub/Gone.src" asResult[1] "written with a folder, not there"
+        End
+    End_Procedure
+
+    // A .sws that does not exist has no programs.
+    { Published = True }
+    Procedure Test__WorkspaceProgramsSplit_NoFile
+        Handle hoSubject
+        String[] asResult
+
+        Get NewSubject to hoSubject
+        Send AsTheApp hoSubject
+        Get _WorkspaceProgramsSplit of hoSubject (TestRoot(Self) + "NoSuch.sws") True to asResult
+        Send NotTheApp
+        Send Destroy of hoSubject
+
+        Send AssertIAreEqual 0 (SizeOfArray(asResult)) "no workspace file, no programs"
+    End_Procedure
+
+    // ---- ResolveTargetWorkspacePaths ---------------------------------------------------------------------------
+    // The selected workspace's own folders, each resolved against its home: from a JSON .sws (DataFlex 26), or
+    // from the [Workspace] section of the .ws file an old INI .sws names. The first folder of a list only.
+
+    // No workspace file: every member empty, the open path too.
+    { Published = True }
+    Procedure Test_ResolveTargetWorkspacePaths_NoFileName
+        Handle hoSubject
+        tWorkspacePaths TargetWS
+
+        Get NewSubject to hoSubject
+        Set psHomeTarget of hoSubject to "C:\Some\Workspace\"
+        Get ResolveTargetWorkspacePaths of hoSubject "" "C:\Open" to TargetWS
+        Send Destroy of hoSubject
+
+        Send AssertSAreEqual "" TargetWS.sSWSFile "no workspace file"
+        Send AssertSAreEqual "" TargetWS.sHome "no home"
+        Send AssertSAreEqual "" TargetWS.sOpenPath "no open path"
+    End_Procedure
+
+    // The file is not there: the choice, the home and the open path are kept, no folder is resolved.
+    { Published = True }
+    Procedure Test_ResolveTargetWorkspacePaths_FileMissing
+        Handle hoSubject
+        String sRoot
+        tWorkspacePaths TargetWS
+
+        Get TestRoot to sRoot
+        Get NewSubject to hoSubject
+        Set psHomeTarget of hoSubject to (Left(sRoot, Length(sRoot) - 1))
+        Get ResolveTargetWorkspacePaths of hoSubject (sRoot + "Missing.sws") "C:\Open" to TargetWS
+        Send Destroy of hoSubject
+
+        Send AssertSAreEqual (sRoot + "Missing.sws") TargetWS.sSWSFile "the workspace file chosen"
+        Send AssertSAreEqual sRoot TargetWS.sHome "the home, with a backslash"
+        Send AssertSAreEqual "C:\Open" TargetWS.sOpenPath "the open path as given"
+        Send AssertSAreEqual "" TargetWS.sAppSrc "no AppSrc"
+        Send AssertSAreEqual "" TargetWS.sDfVersion "no version"
+    End_Procedure
+
+    // A JSON .sws: relative folders join the home (".\" dropped), an absolute one stays, a trailing backslash goes,
+    // a list gives its first folder, and a member the file lacks gets the Studio's default folder (SwsFileReader).
+    { Published = True }
+    Procedure Test_ResolveTargetWorkspacePaths_JsonSws
+        Handle hoSubject
+        String sRoot sSws
+        String[] asLines
+        Boolean bOk
+        tWorkspacePaths TargetWS
+
+        Get TestRoot to sRoot
+        Move (sRoot + "Json.sws") to sSws
+        Move (rfDirectoryCreateEx(sSws, True)) to bOk
+        Move '{' to asLines[0]
+        Move '    "df": 26.0,' to asLines[1]
+        Move '    "paths": {' to asLines[2]
+        Move '        "appSrc": [ "AppSrc", "Other" ],' to asLines[3]
+        Move '        "ddSrc": ".\\DDSrc",' to asLines[4]
+        Move '        "data": "D:\\Shared\\Data\\",' to asLines[5]
+        Move '        "programs": "Programs",' to asLines[6]
+        Move '        "fileList": "Data\\Filelist.cfg",' to asLines[7]
+        Move '        "configFile": ".\\Programs\\Config.ws"' to asLines[8]
+        Move '    }' to asLines[9]
+        Move '}' to asLines[10]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sSws C_NewLine False to bOk
+        Send Assert bOk ("Could not write the test workspace " + sSws)
+
+        Get NewSubject to hoSubject
+        Set psHomeTarget of hoSubject to sRoot
+        Get ResolveTargetWorkspacePaths of hoSubject sSws "" to TargetWS
+        Send Destroy of hoSubject
+
+        Send AssertSAreEqual "26" (Left(TargetWS.sDfVersion, 2)) ("the version: " + TargetWS.sDfVersion)
+        Send AssertSAreEqual (sRoot + "AppSrc") TargetWS.sAppSrc "the first AppSrc folder"
+        Send AssertSAreEqual (sRoot + "DDSrc") TargetWS.sDDSrc "the .\ dropped"
+        Send AssertSAreEqual "D:\Shared\Data" TargetWS.sData "an absolute folder as written, no trailing backslash"
+        Send AssertSAreEqual (sRoot + "Programs") TargetWS.sPrograms "the Programs folder"
+        Send AssertSAreEqual (sRoot + "Help") TargetWS.sHelp "not in the file: the Studio's default folder"
+        Send AssertSAreEqual (sRoot + "Data\Filelist.cfg") TargetWS.sFileList "the filelist"
+        Send AssertSAreEqual (sRoot + "Data\Filelist.cfg") TargetWS.sFilelistName "the filelist name is the filelist"
+        Send AssertSAreEqual (sRoot + "Programs\Config.ws") TargetWS.sWSFile "the config file"
+    End_Procedure
+
+    // An old INI .sws: the version from its [Properties], the folders from the .ws its ConfigFile names.
+    { Published = True }
+    Procedure Test_ResolveTargetWorkspacePaths_IniSws
+        Handle hoSubject
+        String sRoot sSws
+        String[] asLines asWs
+        Boolean bOk
+        tWorkspacePaths TargetWS
+
+        Get TestRoot to sRoot
+        Move (sRoot + "Old.sws") to sSws
+        Move (rfDirectoryCreateEx(sSws, True)) to bOk
+        Move '[Properties]' to asLines[0]
+        Move 'Version=19.1' to asLines[1]
+        Move '[WorkspacePaths]' to asLines[2]
+        Move 'ConfigFile=.\Programs\Config.ws' to asLines[3]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sSws C_NewLine False to bOk
+        Send Assert bOk ("Could not write the test workspace " + sSws)
+        Move (rfDirectoryCreateEx(sRoot + "Programs\Config.ws", True)) to bOk
+        Move '[Workspace]' to asWs[0]
+        Move 'Home=..\' to asWs[1]
+        Move 'AppSrcPath=AppSrc;Lib\AppSrc' to asWs[2]
+        Move 'DDSrcPath=DDSrc' to asWs[3]
+        Move 'DataPath=Data' to asWs[4]
+        Move 'ProgramPath=Programs' to asWs[5]
+        Move 'FileList=Data\Filelist.cfg' to asWs[6]
+        Get rfWriteEncodedFileFromStringArray (&asWs) (sRoot + "Programs\Config.ws") C_NewLine False to bOk
+        Send Assert bOk "Could not write the test .ws"
+
+        Get NewSubject to hoSubject
+        Set psHomeTarget of hoSubject to sRoot
+        Get ResolveTargetWorkspacePaths of hoSubject sSws "" to TargetWS
+        Send Destroy of hoSubject
+
+        Send AssertSAreEqual "19.1" TargetWS.sDfVersion "the version from the .sws"
+        Send AssertSAreEqual (sRoot + "Programs\Config.ws") TargetWS.sWSFile "the .ws the .sws names"
+        Send AssertSAreEqual (sRoot + "AppSrc") TargetWS.sAppSrc "the first AppSrc folder"
+        Send AssertSAreEqual (sRoot + "DDSrc") TargetWS.sDDSrc "the DDSrc folder"
+        Send AssertSAreEqual (sRoot + "Data") TargetWS.sData "the Data folder"
+        Send AssertSAreEqual (sRoot + "Programs") TargetWS.sPrograms "the Programs folder"
+        Send AssertSAreEqual "" TargetWS.sHelp "no help folder in the .ws"
+        Send AssertSAreEqual (sRoot + "Data\Filelist.cfg") TargetWS.sFileList "the filelist"
+    End_Procedure
+
+    // ---- BuildCompileCommand (cCompileMixin, on the application object) ---------------------------------------
+    // The compiler's path and command line for one program. The compiler is a placeholder file under TestRoot, in a
+    // "DataFlex <version>" folder the version check reads; nothing is run. The subject is the application while it
+    // builds the command: the mixin asks ghoApplication for the compiler and its options.
+
+    // A workspace in <TestRoot>Ws: AppSrc and Programs folders, DataFlex 26.0, one listed program Order.src.
+    Function CompileTestWs Returns tSwsFile
+        tSwsFile WS
+        Move (TestRoot(Self) + "Ws\My.sws") to WS.RuntimePaths.sSwsPath
+        Move (TestRoot(Self) + "Ws") to WS.RuntimePaths.sHome
+        Move "AppSrc" to WS.Paths.asAppSrc[0]
+        Move "Programs" to WS.Paths.asPrograms[0]
+        Move "Order.src" to WS.aProjects[0].sName
+        Move "26.0" to WS.sDfVersion
+        Function_Return WS
+    End_Function
+
+    // Builds the command with sCompiler (written as a placeholder file unless it is "" or bMissing) and sOptions.
+    Function RunBuildCompileCommand String sProgram String sCompiler Boolean bMissing String sOptions ;
+        String ByRef sErrorText String ByRef sCmdPath String ByRef sCmdArgs Returns Boolean
+        Handle hoSubject
+        Boolean bOk
+        tSwsFile WS
+        If (sCompiler <> "" and bMissing = False) ;
+            Send WriteTestFile sCompiler "placeholder"
+        Get CompileTestWs to WS
+        Get NewSubject to hoSubject
+        Set private_psCompiler of hoSubject to sCompiler
+        Set psCompOpt of hoSubject to sOptions
+        Set psTargetDfVersion of hoSubject to "26.0"
+        Set psCompilerBitness of hoSubject to "x64"
+        Send AsTheApp hoSubject
+        Get BuildCompileCommand of hoSubject sProgram WS (&sErrorText) (&sCmdPath) (&sCmdArgs) to bOk
+        Send NotTheApp
+        Send Destroy of hoSubject
+        Function_Return bOk
+    End_Function
+
+    { Published = True }
+    Procedure Test_BuildCompileCommand_NoCompiler
+        String sError sPath sArgs
+        Boolean bOk
+        Get RunBuildCompileCommand "Order.src" "" False "" (&sError) (&sPath) (&sArgs) to bOk
+        Send Assert (bOk = False) "no compiler chosen: False"
+        Send Assert (Pos("No compiler is selected.", sError) = 1) ("it says so: " + sError)
+    End_Procedure
+
+    { Published = True }
+    Procedure Test_BuildCompileCommand_CompilerMissing
+        String sError sPath sArgs sCompiler
+        Boolean bOk
+        Move (TestRoot(Self) + "DataFlex 26.0\Bin64\df-cli.exe") to sCompiler
+        Get RunBuildCompileCommand "Order.src" sCompiler True "" (&sError) (&sPath) (&sArgs) to bOk
+        Send Assert (bOk = False) "the compiler file is not there: False"
+        Send Assert (Pos("cannot be found: " + Lowercase(sCompiler), sError) > 0) ("it names the file: " + sError)
+    End_Procedure
+
+    // A DataFlex 25 compiler for a DataFlex 26 workspace: refused before it is run.
+    { Published = True }
+    Procedure Test_BuildCompileCommand_CompilerOlderThanWorkspace
+        String sError sPath sArgs
+        Boolean bOk
+        Get RunBuildCompileCommand "Order.src" (TestRoot(Self) + "DataFlex 25.0\Bin64\DfCompConsole.exe") False "" ;
+            (&sError) (&sPath) (&sArgs) to bOk
+        Send Assert (bOk = False) "an older compiler: False"
+        Send Assert (Pos("Compiler/workspace version mismatch: compiler is DataFlex 25 but workspace is DataFlex 26", sError) = 1) ;
+            ("it says why: " + sError)
+    End_Procedure
+
+    // df-cli and a listed program: build --target, the toolchain, the options, the workspace last.
+    { Published = True }
+    Procedure Test_BuildCompileCommand_DfCliListedProgram
+        String sError sPath sArgs sCompiler sSws
+        Boolean bOk
+        Move (TestRoot(Self) + "DataFlex 26.0\Bin64\df-cli.exe") to sCompiler
+        Move (TestRoot(Self) + "Ws\My.sws") to sSws
+        Get RunBuildCompileCommand "Order.src" sCompiler False "--verbose" (&sError) (&sPath) (&sArgs) to bOk
+        Send Assert (bOk = True) ("True: " + sError)
+        Send AssertSAreEqual (Lowercase(sCompiler)) sPath "the compiler's path"
+        Send AssertSAreEqual ('build --target "Order.src" --toolchain "26.0+windows-64" --verbose "' + sSws + '"') sArgs "the command line"
+    End_Procedure
+
+    // df-cli and a program the workspace does not list: build-file into the Programs folder, rebuilt, no options.
+    { Published = True }
+    Procedure Test_BuildCompileCommand_DfCliUnlistedProgram
+        String sError sPath sArgs sCompiler sHome
+        Boolean bOk
+        Move (TestRoot(Self) + "DataFlex 26.0\Bin64\df-cli.exe") to sCompiler
+        Move (TestRoot(Self) + "Ws\") to sHome
+        Get RunBuildCompileCommand "Scratch.src" sCompiler False "--verbose" (&sError) (&sPath) (&sArgs) to bOk
+        Send Assert (bOk = True) ("True: " + sError)
+        Send AssertSAreEqual ('build-file "' + sHome + 'AppSrc\Scratch.src" --workspace "' + sHome + 'My.sws" --output-dir "' ;
+            + sHome + 'Programs" --rebuild --toolchain "26.0+windows-64"') sArgs "the command line"
+    End_Procedure
+
+    // The console compiler: the source first, then -x and the workspace, then the options without any -x of theirs.
+    { Published = True }
+    Procedure Test_BuildCompileCommand_ConsoleCompiler
+        String sError sPath sArgs sCompiler sHome
+        Boolean bOk
+        Move (TestRoot(Self) + "DataFlex 26.0\Bin64\DfCompConsole.exe") to sCompiler
+        Move (TestRoot(Self) + "Ws\") to sHome
+        Get RunBuildCompileCommand "Order.src" sCompiler False "-x -v" (&sError) (&sPath) (&sArgs) to bOk
+        Send Assert (bOk = True) ("True: " + sError)
+        Send AssertSAreEqual (Lowercase(sCompiler)) sPath "the compiler's path"
+        Send AssertSAreEqual ('"' + sHome + 'AppSrc\Order.src" -x "' + sHome + 'My.sws"  -v') sArgs "the command line"
+    End_Procedure
+
+    // ---- EffectiveCompilePlatform: "64" or "32" - a --toolchain in the build options wins, else the compiler's bitness.
+    Function RunEffectiveCompilePlatform String sOptions String sBitness Returns String
+        Handle hoSubject
+        String sPlatform
+        Get NewSubject to hoSubject
+        Set psCompOpt of hoSubject to sOptions
+        Set psCompilerBitness of hoSubject to sBitness
+        Send AsTheApp hoSubject
+        Get EffectiveCompilePlatform of hoSubject to sPlatform
+        Send NotTheApp
+        Send Destroy of hoSubject
+        Function_Return sPlatform
+    End_Function
+
+    { Published = True }
+    Procedure Test_EffectiveCompilePlatform_ToolchainInTheOptionsWins
+        Send AssertSAreEqual "32" (RunEffectiveCompilePlatform(Self, "--toolchain 26.0+Windows-32", "x64")) "windows-32 in the options"
+        Send AssertSAreEqual "64" (RunEffectiveCompilePlatform(Self, "--toolchain 26.0+windows-64", "x86")) "windows-64 in the options"
+    End_Procedure
+
+    { Published = True }
+    Procedure Test_EffectiveCompilePlatform_FromTheCompilersBitness
+        Send AssertSAreEqual "64" (RunEffectiveCompilePlatform(Self, "", "x64")) "a 64-bit compiler"
+        Send AssertSAreEqual "32" (RunEffectiveCompilePlatform(Self, "", "x86")) "a 32-bit compiler"
+        Send AssertSAreEqual "32" (RunEffectiveCompilePlatform(Self, "", "")) "unknown: 32"
+        Send AssertSAreEqual "32" (RunEffectiveCompilePlatform(Self, "--toolchain 26.0", "")) "a toolchain without a platform: the bitness decides"
+    End_Procedure
+
+    // ---- psSWSFile: the selected workspace file, kept in pTargetWS ---------------------------------------------
+
+    { Published = True }
+    Procedure Test_psSWSFile_ReadsTheTargetSnapshot
+        Handle hoSubject
+        String sSws
+        tWorkspacePaths TargetWS
+        Get NewSubject to hoSubject
+        Move "C:\Some\Workspace\My.sws" to TargetWS.sSWSFile
+        Set pTargetWS of hoSubject to TargetWS
+        Get psSWSFile of hoSubject to sSws
+        Send Destroy of hoSubject
+        Send AssertSAreEqual "C:\Some\Workspace\My.sws" sSws "the snapshot's workspace file"
+    End_Procedure
+
+    // Setting a workspace file: its folder is the home, the snapshot is resolved, and its AppSrc goes in front of the
+    // open path; setting "" empties the snapshot and puts the program's own open path back.
+    { Published = True }
+    Procedure Test_psSWSFile_SetAndClear
+        Handle hoSubject
+        String sRoot sSws sGot sHome sOwnPath sOpenPath
+        String[] asLines
+        Boolean bOk
+        tWorkspacePaths OrgWS TargetWS
+
+        Get TestRoot to sRoot
+        Move (sRoot + "Target\My.sws") to sSws
+        Move (rfDirectoryCreateEx(sSws, True)) to bOk
+        Move '{ "df": 26.0, "paths": { "appSrc": "AppSrc" } }' to asLines[0]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sSws C_NewLine False to bOk
+        Move (rfDirectoryCreateEx(sRoot + "Target\AppSrc", False)) to bOk
+        Get_Attribute DF_OPEN_PATH to sOwnPath
+
+        Get NewSubject to hoSubject
+        Get pOrgWS of hoSubject to OrgWS
+        Move sOwnPath to OrgWS.sOpenPath
+        Set pOrgWS of hoSubject to OrgWS
+        Set psSWSFile of hoSubject to sSws
+        Get psSWSFile of hoSubject to sGot
+        Get psHomeTarget of hoSubject to sHome
+        Get pTargetWS of hoSubject to TargetWS
+        Get_Attribute DF_OPEN_PATH to sOpenPath
+        Send AssertSAreEqual sSws sGot "the workspace file set"
+        Send AssertSAreEqual (sRoot + "Target\") sHome "its folder is the home"
+        Send AssertSAreEqual (sRoot + "Target\AppSrc") TargetWS.sAppSrc "the snapshot is resolved"
+        Send Assert (Pos(Lowercase(sRoot + "Target\AppSrc"), Lowercase(sOpenPath)) = 1) ("its AppSrc leads the open path: " + Left(sOpenPath, 200))
+
+        Set psSWSFile of hoSubject to ""
+        Get psSWSFile of hoSubject to sGot
+        Get_Attribute DF_OPEN_PATH to sOpenPath
+        Send Destroy of hoSubject
+        Send AssertSAreEqual "" sGot "no workspace file"
+        Send AssertSAreEqual sOwnPath sOpenPath "the program's own open path is back"
+    End_Procedure
+
+    // ---- ResolveWorkspacePath: one raw workspace path entry, made absolute against the home ---------------------
+    { Published = True }
+    Procedure Test_ResolveWorkspacePath
+        Handle hoSubject
+        Get NewSubject to hoSubject
+        Send AssertSAreEqual "C:\Home\AppSrc" (ResolveWorkspacePath(hoSubject, "AppSrc", "C:\Home\")) "relative: joined to the home"
+        Send AssertSAreEqual "C:\Home\AppSrc" (ResolveWorkspacePath(hoSubject, " .\AppSrc\ ", "C:\Home\")) "trimmed, .\ and the trailing backslash dropped"
+        Send AssertSAreEqual "D:\Shared\Data" (ResolveWorkspacePath(hoSubject, "D:\Shared\Data\", "C:\Home\")) "absolute: as written"
+        Send AssertSAreEqual "" (ResolveWorkspacePath(hoSubject, "   ", "C:\Home\")) "blank: blank"
+        Send Destroy of hoSubject
+    End_Procedure
+
+    // ---- DirectLibrarySwsFiles: the .sws files a workspace names as its libraries, resolved against its home ----
+
+    /* JSON: a dependency named by its .sws file or by its folder (<folder>\<folder>.sws) is kept when the file is
+       there; a missing one, a URL and a package (an object) are not. */
+    { Published = True }
+    Procedure Test_DirectLibrarySwsFiles_JsonSws
+        Handle hoSubject
+        String sRoot sSws
+        String[] asLines asResult
+        Boolean bOk
+
+        Get TestRoot to sRoot
+        Move (sRoot + "Main\Main.sws") to sSws
+        Move (rfDirectoryCreateEx(sSws, True)) to bOk
+        Move '{ "df": 26.0, "dependencies": [' to asLines[0]
+        Move '    "..\\Lib\\A.sws",' to asLines[1]
+        Move '    "..\\LibB",' to asLines[2]
+        Move '    "..\\Gone\\Gone.sws",' to asLines[3]
+        Move '    "https://example.com/lib.git",' to asLines[4]
+        Move '    { "source": "https://example.com/pkg.git", "sws": "Pkg.sws", "version": "1.0.0" }' to asLines[5]
+        Move '] }' to asLines[6]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sSws C_NewLine False to bOk
+        Send WriteTestFile (sRoot + "Lib\A.sws") "{}"
+        Send WriteTestFile (sRoot + "LibB\LibB.sws") "{}"
+
+        Get NewSubject to hoSubject
+        Get DirectLibrarySwsFiles of hoSubject sSws (sRoot + "Main\") to asResult
+        Send Destroy of hoSubject
+
+        Send AssertIAreEqual 2 (SizeOfArray(asResult)) "the two libraries that are there"
+        If (SizeOfArray(asResult) = 2) Begin
+            Send AssertSAreEqual (Lowercase(sRoot + "Lib\A.sws")) (Lowercase(rfCanonicalPath(asResult[0]))) "named by its file"
+            Send AssertSAreEqual (Lowercase(sRoot + "LibB\LibB.sws")) (Lowercase(rfCanonicalPath(asResult[1]))) "named by its folder"
+        End
+    End_Procedure
+
+    // INI: every [Libraries] LibN in order, a blank key skipped, resolved but not looked for on disk.
+    { Published = True }
+    Procedure Test_DirectLibrarySwsFiles_IniSws
+        Handle hoSubject
+        String sRoot sSws
+        String[] asLines asResult
+        Boolean bOk
+
+        Get TestRoot to sRoot
+        Move (sRoot + "Old\Old.sws") to sSws
+        Move (rfDirectoryCreateEx(sSws, True)) to bOk
+        Move "[Properties]" to asLines[0]
+        Move "Version=19.1" to asLines[1]
+        Move "[Libraries]" to asLines[2]
+        Move "Lib1=Libs\X.sws" to asLines[3]
+        Move "Lib2=" to asLines[4]
+        Move "Lib3=D:\Shared\Y.sws" to asLines[5]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sSws C_NewLine False to bOk
+
+        Get NewSubject to hoSubject
+        Get DirectLibrarySwsFiles of hoSubject sSws (sRoot + "Old\") to asResult
+        Send Destroy of hoSubject
+
+        Send AssertIAreEqual 2 (SizeOfArray(asResult)) "Lib1 and Lib3"
+        If (SizeOfArray(asResult) = 2) Begin
+            Send AssertSAreEqual (sRoot + "Old\Libs\X.sws") asResult[0] "relative: joined to the home"
+            Send AssertSAreEqual "D:\Shared\Y.sws" asResult[1] "absolute: as written"
+        End
+    End_Procedure
+
+    // ---- CompileProgram: only the paths that stop before the compiler is launched. Past them it runs the compiler
+    // (RDCRunProgramWait) and waits for it, which a test may not do.
+    { Published = True }
+    Procedure Test_CompileProgram_NoCompilerStopsBeforeTheLaunch
+        Handle hoSubject
+        String sError
+        Boolean bOk
+        tSwsFile WS
+        Get CompileTestWs to WS
+        Get NewSubject to hoSubject
+        Set private_psCompiler of hoSubject to ""
+        Send AsTheApp hoSubject
+        Get CompileProgram of hoSubject "Order" WS (&sError) to bOk
+        Send NotTheApp
+        Send Destroy of hoSubject
+        Send Assert (bOk = False) "no compiler: False"
+        Send Assert (Pos("No compiler is selected.", sError) = 1) ("the reason from BuildCompileCommand: " + sError)
+    End_Procedure
+
+    // ---- The compiled-file finders (cCompileMixin): ResolveCompiledFile, DeleteCompileErrorsFile, ResolveProgramExe.
+    // The workspace is CompileTestWs; the output suffixes are the application's defaults ("" for 32-bit, "x64" for
+    // 64-bit) unless the program's .cfg names its own. The subject is the application while it runs.
+    Function NewCompileApp Returns Handle
+        Handle hoSubject
+        Get NewSubject to hoSubject
+        Set private_psCompilerSuffix32 of hoSubject to ""
+        Set private_psCompilerSuffix64 of hoSubject to "x64"
+        Send AsTheApp hoSubject
+        Function_Return hoSubject
+    End_Function
+
+    Procedure EndCompileApp Handle hoSubject
+        Send NotTheApp
+        Send Destroy of hoSubject
+    End_Procedure
+
+    // No listing at all: "". The legacy x64 listing found; a .cfg's own 64-bit suffix is looked for too.
+    { Published = True }
+    Procedure Test_ResolveCompiledFile
+        Handle hoSubject
+        String sAppSrc sNone sLegacy sOwn
+        String[] asCfg
+        Boolean bVoid
+        tSwsFile WS
+        Get CompileTestWs to WS
+        Move (TestRoot(Self) + "Ws\AppSrc\") to sAppSrc
+        Get NewCompileApp to hoSubject
+        Get ResolveCompiledFile of hoSubject "Order.src" WS "prn" to sNone
+        Send WriteTestFile (sAppSrc + "Order.x64.prn") "listing"
+        Get ResolveCompiledFile of hoSubject "Order.src" WS "prn" to sLegacy
+        Move (rfDeleteFile(sAppSrc + "Order.x64.prn")) to bVoid
+        Move "[Compiler]" to asCfg[0]
+        Move "64BitSuffix=64" to asCfg[1]
+        Get rfWriteEncodedFileFromStringArray (&asCfg) (sAppSrc + "Order.cfg") C_NewLine False to bVoid
+        Send WriteTestFile (sAppSrc + "Order.64.prn") "listing"
+        Get ResolveCompiledFile of hoSubject "Order.src" WS "prn" to sOwn
+        Send EndCompileApp hoSubject
+        Send AssertSAreEqual "" sNone "no listing: none"
+        Send AssertSAreEqual (sAppSrc + "Order.x64.prn") sLegacy "the legacy 64-bit listing"
+        Send AssertSAreEqual (sAppSrc + "Order.64.prn") sOwn "the listing with the .cfg's own suffix"
+    End_Procedure
+
+    // Every .err a compile of the program may have left - each suffix - is deleted; none there is fine too.
+    { Published = True }
+    Procedure Test_DeleteCompileErrorsFile
+        Handle hoSubject
+        String sAppSrc
+        Boolean bOk bNoneOk
+        tSwsFile WS
+        Get CompileTestWs to WS
+        Move (TestRoot(Self) + "Ws\AppSrc\") to sAppSrc
+        Send WriteTestFile (sAppSrc + "Order.err") "error"
+        Send WriteTestFile (sAppSrc + "Order.x64.err") "error"
+        Send WriteTestFile (sAppSrc + "Other.err") "error"
+        Get NewCompileApp to hoSubject
+        Get DeleteCompileErrorsFile of hoSubject "Order.src" WS to bOk
+        Get DeleteCompileErrorsFile of hoSubject "Order.src" WS to bNoneOk
+        Send EndCompileApp hoSubject
+        Send Assert (bOk = True) "deleted: True"
+        Send Assert (vFilePathExists(sAppSrc + "Order.err") = False) "the 32-bit .err is gone"
+        Send Assert (vFilePathExists(sAppSrc + "Order.x64.err") = False) "the 64-bit .err is gone"
+        Send Assert (vFilePathExists(sAppSrc + "Other.err") = True) "another program's .err stays"
+        Send Assert (bNoneOk = True) "nothing to delete: True"
+    End_Procedure
+
+    // No program file: "". Only the 64-bit one, or only the 32-bit one: that one.
+    { Published = True }
+    Procedure Test_ResolveProgramExe
+        Handle hoSubject
+        String sPrograms sNone s64 s32
+        Boolean bVoid
+        tSwsFile WS
+        Get CompileTestWs to WS
+        Move (TestRoot(Self) + "Ws\Programs\") to sPrograms
+        Get NewCompileApp to hoSubject
+        Get ResolveProgramExe of hoSubject "Order.src" WS to sNone
+        Send WriteTestFile (sPrograms + "Orderx64.exe") "exe"
+        Get ResolveProgramExe of hoSubject "Order.src" WS to s64
+        Move (rfDeleteFile(sPrograms + "Orderx64.exe")) to bVoid
+        Send WriteTestFile (sPrograms + "Order.exe") "exe"
+        Get ResolveProgramExe of hoSubject "Order" WS to s32
+        Send EndCompileApp hoSubject
+        Send AssertSAreEqual "" sNone "no program file"
+        Send AssertSAreEqual (sPrograms + "Orderx64.exe") s64 "the 64-bit program"
+        Send AssertSAreEqual (sPrograms + "Order.exe") s32 "the 32-bit program"
+    End_Procedure
+
+    // ---- GetWorkspaceProjects: the programs a workspace lists - JSON "projects", or an INI [Projects] section ----
+    { Published = True }
+    Procedure Test_GetWorkspaceProjects
+        Handle hoSubject
+        String sRoot sJson sIni
+        String[] asLines asJson asIni asMissing
+        Boolean bOk
+        Get TestRoot to sRoot
+        Move (sRoot + "Projects\Json.sws") to sJson
+        Move (sRoot + "Projects\Old.sws") to sIni
+        Move (rfDirectoryCreateEx(sJson, True)) to bOk
+        Move '{ "df": 26.0, "projects": [ "Order.src", "", "Tools\\Report.src" ] }' to asLines[0]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sJson C_NewLine False to bOk
+        Move "[Properties]" to asLines[0]
+        Move "Version=19.1" to asLines[1]
+        Move "[Projects]" to asLines[2]
+        Move "Project1=Second.src" to asLines[3]
+        Move "Project0=First.src" to asLines[4]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sIni C_NewLine False to bOk
+
+        Get NewSubject to hoSubject
+        Get GetWorkspaceProjects of hoSubject sJson to asJson
+        Get GetWorkspaceProjects of hoSubject sIni to asIni
+        Get GetWorkspaceProjects of hoSubject (sRoot + "Projects\Missing.sws") to asMissing
+        Send Destroy of hoSubject
+
+        Send AssertIAreEqual 2 (SizeOfArray(asJson)) "JSON: the two named programs, the blank one left out"
+        If (SizeOfArray(asJson) = 2) Begin
+            Send AssertSAreEqual "Order.src" asJson[0] "the first"
+            Send AssertSAreEqual "Tools\Report.src" asJson[1] "the second, with its folder"
+        End
+        Send AssertIAreEqual 2 (SizeOfArray(asIni)) "INI: both programs"
+        If (SizeOfArray(asIni) = 2) Begin
+            Send AssertSAreEqual "First.src" asIni[0] "in slot order"
+            Send AssertSAreEqual "Second.src" asIni[1] "in slot order"
+        End
+        Send AssertIAreEqual 0 (SizeOfArray(asMissing)) "no file: no programs"
+    End_Procedure
+
+    // ---- RefreshCurrentSws: the selected workspace file parsed into pCurrentSws, with its own path and home ----
+    { Published = True }
+    Procedure Test_RefreshCurrentSws
+        Handle hoSubject
+        String sRoot sSws
+        String[] asLines
+        Boolean bOk
+        tWorkspacePaths TargetWS
+        tSwsFile Sws SwsNone
+        Get TestRoot to sRoot
+        Move (sRoot + "Cur\My.sws") to sSws
+        Move (rfDirectoryCreateEx(sSws, True)) to bOk
+        Move '{ "df": 26.0, "projects": [ "Order.src" ] }' to asLines[0]
+        Get rfWriteEncodedFileFromStringArray (&asLines) sSws C_NewLine False to bOk
+
+        Get NewSubject to hoSubject
+        Move sSws to TargetWS.sSWSFile
+        Set pTargetWS of hoSubject to TargetWS
+        Send RefreshCurrentSws of hoSubject
+        Get pCurrentSws of hoSubject to Sws
+        Move (sRoot + "Cur\Missing.sws") to TargetWS.sSWSFile
+        Set pTargetWS of hoSubject to TargetWS
+        Send RefreshCurrentSws of hoSubject
+        Get pCurrentSws of hoSubject to SwsNone
+        Send Destroy of hoSubject
+
+        Send AssertSAreEqual sSws Sws.RuntimePaths.sSwsPath "its own path"
+        Send AssertSAreEqual (sRoot + "Cur") Sws.RuntimePaths.sHome "its home, no trailing backslash"
+        Send AssertIAreEqual 1 (SizeOfArray(Sws.aProjects)) "its program read"
+        Send Assert (SwsNone.bParsed = False) "a missing file: nothing read"
+        Send AssertSAreEqual "" SwsNone.RuntimePaths.sSwsPath "and no path"
+    End_Procedure
+
+    // ---- ResolveTargetDataFlex: from the compiler's path, the target's Pkg folder and DataFlex version ----
+    // (It also hands the Pkg folder to the function library; the fixture's TearDown puts that back.)
+    { Published = True }
+    Procedure Test_ResolveTargetDataFlex
+        Handle hoSubject
+        String sPkg sVer
+        Get NewSubject to hoSubject
+        Set private_psCompiler of hoSubject to "C:\Tools\DataFlex 19.1\Bin\DfComp.exe"
+        Send ResolveTargetDataFlex of hoSubject
+        Get psTargetPkgFolder of hoSubject to sPkg
+        Get psTargetDfVersion of hoSubject to sVer
+        Send Destroy of hoSubject
+        Send AssertSAreEqual "C:\Tools\DataFlex 19.1\Pkg" sPkg "the Pkg folder beside the Bin folder"
+        Send AssertSAreEqual "19.1" sVer "the version from the folder name"
+    End_Procedure
+
+End_Object
