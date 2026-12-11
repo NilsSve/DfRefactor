@@ -1,6 +1,6 @@
 [Workspace]
 Home=..\
-AppSrcPath=AppSrc;Libraries25\RDCFlexTron\AppSrc
+AppSrcPath=AppSrc;DFUnitTests;DFUnitTests\Stubs;Libraries25\RDCFlexTron\AppSrc
 AppHTMLPath=AppHtml
 BitmapPath=Bitmaps
 IdeSrcPath=IdeSrc
