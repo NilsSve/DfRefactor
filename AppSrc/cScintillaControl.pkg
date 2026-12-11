@@ -35,6 +35,7 @@ Use cWinControl.pkg         // the modern host for external Windows controls ("r
 Use ScintillaLexerApi.h.pkg // SCI_* constants, CS_ScintillaWindowClass ("Scintilla"), tSci_TextRange
 Use RefactorDllLoader.pkg   // oDllHandler - LoadLibrary plumbing for SciLexer<bits>.dll
 Use cEncodingHelpers.pkg    // the canonical OEM/UTF-8 byte converters + rfFileSize (pinned by the engine-side tests)
+Use DFSourceReader.pkg      // srScanSourceLine - where a /* */ block comment opens and closes
 
 Class cScintillaControl is a cWinControl
 
@@ -58,6 +59,16 @@ Class cScintillaControl is a cWinControl
         // The opened file carried a UTF-8 BOM - SaveFile re-emits it (the editor
         // buffer itself never holds the BOM).
         Property Boolean pbHasUtf8BOM False
+
+        // Block comments coloured as comments - see ColourBlockCommentsTo. Per line, what is
+        // open at its start ("", "/*", '"', "'" or '"""' - the srScanSourceLine carry - or
+        // "image" / "header", see _BlockLineScan) and how
+        // many lines of it are current; up to which byte the colours are ours.
+        Property Boolean  pbColourBlockComments True
+        Property String[] Private_pasLineOpenIn
+        Property Integer  Private_piLineOpenInValid 0
+        Property Integer  Private_piBlockStyledTo 0
+        Property Boolean  Private_pbStylingBlocks False
 
         Set Border_Style to Border_ClientEdge
     End_Procedure
@@ -370,6 +381,7 @@ Class cScintillaControl is a cWinControl
     // 3=operators. sWords is one space/newline-separated list.
     Procedure SetKeywordList Integer iSet String sWords
         Send EditorMessage SCI_SETKEYWORDS iSet (AddressOf(sWords))
+        Send _BlockCommentsRestyledFrom 0
     End_Procedure
 
     /* The settings store keeps one keyword per literal "\n" token (a backslash and an
@@ -450,6 +462,7 @@ Class cScintillaControl is a cWinControl
     Procedure SetLexerLanguage String sName
         Move (Lowercase(Trim(sName)) + Character(0)) to sName
         Send EditorMessage SCI_SETLEXERLANGUAGE 0 (AddressOf(sName))
+        Send _BlockCommentsRestyledFrom 0
     End_Procedure
 
     Procedure UseDataFlexLexer
@@ -493,12 +506,233 @@ Class cScintillaControl is a cWinControl
     // Force a full style pass now (the lexer normally styles lazily with painting).
     Procedure Colourise
         Send EditorMessage SCI_COLOURISE 0 -1
+        Send _BlockCommentsRestyledFrom 0
     End_Procedure
 
     // Re-style just a byte range - what a member that rewrote one line wants, so the
     // rest of a large document is not re-lexed for a one-line edit.
     Procedure ColouriseRange Integer iStartPos Integer iEndPos
         Send EditorMessage SCI_COLOURISE iStartPos iEndPos
+        Send _BlockCommentsRestyledFrom iStartPos
+    End_Procedure
+
+    // ==================================================================================
+    // BLOCK COMMENTS (Nils 2026-12-11). The DataFlex lexer in our SciLexer 4.1.6 is older
+    // than DF 23's /* */ comments: it lexes a block comment's text as code - keywords
+    // coloured, a "'s" opening a string - and the lexer's own per-line state (a string
+    // left open by an @" or ' in the comment's text) carries into the real code below,
+    // which then comes out as one long string. So the control does block comments
+    // itself, with our own line scanner (DFSourceReader's srScanSourceLine): the built-in
+    // lexer still colours the CODE, piece by piece between the comments, and each comment
+    // gets the end comment's colour, whole - nothing inside it is coloured - with the
+    // lexer's line state reset to "nothing open" on its lines.
+    //
+    // WHEN. The built-in lexer colours lazily: an edit marks everything from its line on
+    // as unstyled, and the next paint lexes what it is about to show. SCN_UPDATEUI comes
+    // with every edit and scroll, so that is where the visible lines are done first -
+    // after which Scintilla finds them styled and lexes nothing. SCN_PAINTED is the net
+    // for a paint that lexed on its own (a resize, a keyword change): it is redone and
+    // repainted.
+    //
+    // MEASURED on cRefactorFuncLib.pkg (30,720 lines, 397 block comments): the built-in
+    // lexer alone mis-coloured 222,382 code characters, this left none; the scan costs
+    // about 0.5 s for the whole file, the colouring 0.16 s - and only the visible lines
+    // are done at a time, so a jump to the end of such a file is the one slow moment.
+    // ==================================================================================
+    // (pbColourBlockComments and its private state are declared in Construct_Object.)
+
+    // The text changed at iPos: what is open at a line's start stays right up to
+    // iPos's own line, the colours up to that line's start.
+    Procedure _BlockCommentsChangedAt Integer iPos
+        Integer iLine iLineStart
+        Get EditorMessage SCI_LINEFROMPOSITION iPos to iLine
+        If ((iLine + 1) < Private_piLineOpenInValid(Self)) ;
+            Set Private_piLineOpenInValid to (iLine + 1)
+        Get EditorMessage SCI_POSITIONFROMLINE iLine to iLineStart
+        Send _BlockCommentsRestyledFrom iLineStart
+    End_Procedure
+
+    // Something other than this code re-coloured from iPos on.
+    Procedure _BlockCommentsRestyledFrom Integer iPos
+        If (iPos < Private_piBlockStyledTo(Self)) ;
+            Set Private_piBlockStyledTo to iPos
+    End_Procedure
+
+    // Bytes in the editor's own encoding of the first iChars characters of sLine - a
+    // column of srScanSourceLine as an offset from the line's start position.
+    Function _BlockColumnBytes String sLine Integer iChars Returns Integer
+        If (iChars <= 0) ;
+            Function_Return 0
+        Function_Return (SizeOfArray(TextToBytes(Self, Left(sLine, iChars))))
+    End_Function
+
+    // The code from iFrom to iTo, by the built-in lexer. It starts in the state of the byte
+    // before - and after a comment that is the end comment's, which runs to the end of the
+    // line: "*/ Move" came out all comment. So that byte goes plain first; the caller lays
+    // the comment on again after.
+    Procedure _BlockCodeStyle Integer iFrom Integer iTo Boolean bAfterComment
+        If (bAfterComment and iFrom > 0) Begin
+            Send EditorMessage SCI_STARTSTYLING (iFrom - 1) 0
+            Send EditorMessage SCI_SETSTYLING 1 SCE_DF_DEFAULT
+        End
+        Send EditorMessage SCI_COLOURISE iFrom iTo
+    End_Procedure
+
+    /* One line for the block-comment walk: Scan as srScanSourceLine reads it, and what is open at
+       the next line's start. A legacy report IMAGE (a "/Name" line up to the "/*" line that ends it)
+       and a #HEADER region hold no comment - that "/*" ends the image (Nils 2026-12-11, a report's
+       BlankTest image came out as one long comment) - so they are carried as "image" and "header",
+       read the way srScanSourceFile reads them, and left to the built-in lexer. */
+    Function _BlockLineScan String sLine String sOpen tLineScan ByRef Scan Returns String
+        tLineScan Empty
+        If (sOpen = "image" or sOpen = "header" or (sOpen = "" and (srIsImageStart(sLine) or srIsHeaderStart(sLine)))) Begin
+            Move Empty to Scan
+            If (sOpen = "image") Begin
+                If (srIsImageEnd(sLine)) Function_Return ""
+                Function_Return "image"
+            End
+            If (sOpen = "header") Begin
+                If (srIsHeaderEnd(sLine)) Function_Return ""
+                Function_Return "header"
+            End
+            If (srIsImageStart(sLine)) Function_Return "image"
+            Function_Return "header"
+        End
+        Move (srScanSourceLine(sLine, sOpen, False)) to Scan
+        If (Scan.bBlockOpenOut) Function_Return "/*"
+        Function_Return Scan.sOpenOut
+    End_Function
+
+    // A comment's bytes in the end comment's colour.
+    Procedure _BlockCommentStyle Integer iFrom Integer iTo
+        If (iTo <= iFrom) ;
+            Procedure_Return
+        Send EditorMessage SCI_STARTSTYLING iFrom 0
+        Send EditorMessage SCI_SETSTYLING (iTo - iFrom) SCE_DF_COMMENTLINE
+    End_Procedure
+
+    // Colour the lines up to the one holding iEndPos: code by the built-in lexer, block
+    // comments as comments. Starts where the colours stopped being ours (or where
+    // Scintilla's own stopped, if earlier). Public so a test can drive it without a paint.
+    Procedure ColourBlockCommentsTo Integer iEndPos
+        Integer iStart iFirstLine iLastLine iLine iValid iLineStart iLineEnd iCodeFrom iEnd
+        Integer iCommentFrom iCommentTo iPrevFrom iPrevTo iLength iLexer
+        String sOpen sNext sLine
+        String[] asOpen
+        tLineScan Scan
+
+        If (pbColourBlockComments(Self) = False or Private_pbStylingBlocks(Self)) ;
+            Procedure_Return
+        If (Window_Handle(Self) = 0) ;
+            Procedure_Return
+        Get EditorMessage SCI_GETLEXER to iLexer
+        If (iLexer <> SCLEX_DATAFLEX) ;
+            Procedure_Return
+        Get ByteLength to iLength
+        If (iEndPos > iLength) ;
+            Move iLength to iEndPos
+        Get EditorMessage SCI_GETENDSTYLED to iStart
+        If (Private_piBlockStyledTo(Self) < iStart) ;
+            Move (Private_piBlockStyledTo(Self)) to iStart
+        If (iStart >= iEndPos) ;
+            Procedure_Return
+
+        Set Private_pbStylingBlocks to True
+        Get EditorMessage SCI_LINEFROMPOSITION iStart  to iFirstLine
+        Get EditorMessage SCI_LINEFROMPOSITION iEndPos to iLastLine
+        Get Private_pasLineOpenIn to asOpen
+        Get Private_piLineOpenInValid to iValid
+        If (iValid < 1) Begin
+            Move "" to asOpen[0]
+            Move 1 to iValid
+        End
+        // what is open at the first line's start: scan up to it
+        For iLine from (iValid - 1) to (iFirstLine - 1)
+            Get LineText iLine to sLine
+            Get _BlockLineScan sLine asOpen[iLine] (&Scan) to asOpen[iLine + 1]
+        Loop
+
+        Get EditorMessage SCI_POSITIONFROMLINE iFirstLine to iCodeFrom
+        Move -1 to iPrevFrom
+        Move -1 to iPrevTo
+        Move asOpen[iFirstLine] to sOpen
+        For iLine from iFirstLine to iLastLine
+            Move sOpen to asOpen[iLine]
+            Get LineText iLine to sLine
+            Get _BlockLineScan sLine sOpen (&Scan) to sNext
+            If (sOpen = "/*" or Scan.iBlockStartAt > 0) Begin
+                Get EditorMessage SCI_POSITIONFROMLINE iLine to iLineStart
+                Get EditorMessage SCI_GETLINEENDPOSITION iLine to iLineEnd
+                // a comment going on from the line before takes the line break with it, so
+                // the built-in lexer never runs over it
+                If (sOpen = "/*") Move iCodeFrom to iCommentFrom
+                Else Move (iLineStart + _BlockColumnBytes(Self, sLine, Scan.iBlockStartAt - 1)) to iCommentFrom
+                If (Scan.bBlockOpenOut or Scan.iBlockEndAt = 0) Move iLineEnd to iCommentTo
+                Else Move (iLineStart + _BlockColumnBytes(Self, sLine, Scan.iBlockEndAt + 1)) to iCommentTo
+                // the code before it, by the built-in lexer - which may step back to its
+                // line's start, over the comment before, so that one is laid on again
+                If (iCommentFrom > iCodeFrom) Begin
+                    Send _BlockCodeStyle iCodeFrom iCommentFrom (iPrevTo = iCodeFrom)
+                    Send _BlockCommentStyle iPrevFrom iPrevTo
+                End
+                Send _BlockCommentStyle iCommentFrom iCommentTo
+                If (iCommentTo >= iLineEnd) ;
+                    Send EditorMessage SCI_SETLINESTATE iLine 0
+                // one comment over several lines is one range
+                If (iPrevTo >= 0 and sOpen = "/*") Move iCommentTo to iPrevTo
+                Else Begin
+                    Move iCommentFrom to iPrevFrom
+                    Move iCommentTo   to iPrevTo
+                End
+                Move iCommentTo to iCodeFrom
+            End
+            Move sNext to sOpen
+        Loop
+        Move sOpen to asOpen[iLastLine + 1]
+
+        Get EditorMessage SCI_POSITIONFROMLINE (iLastLine + 1) to iEnd
+        If (iEnd < 0 or iEnd > iLength) ;
+            Move iLength to iEnd
+        If (iEnd > iCodeFrom) Begin
+            Send _BlockCodeStyle iCodeFrom iEnd (iPrevTo = iCodeFrom)
+            Send _BlockCommentStyle iPrevFrom iPrevTo
+        End
+        // everything up to iEnd is styled now: tell Scintilla, or its next paint lexes
+        // again from where the last comment was laid on
+        Send EditorMessage SCI_STARTSTYLING iEnd 0
+
+        Set Private_pasLineOpenIn to asOpen
+        Set Private_piLineOpenInValid to (iLastLine + 2)
+        Set Private_piBlockStyledTo to iEnd
+        Set Private_pbStylingBlocks to False
+    End_Procedure
+
+    // The last byte position on screen (the start of the line after the last visible one).
+    Function _VisibleEndPos Returns Integer
+        Integer iFirst iLines iDocLine iPos
+        Get EditorMessage SCI_GETFIRSTVISIBLELINE to iFirst
+        Get EditorMessage SCI_LINESONSCREEN to iLines
+        Get EditorMessage SCI_DOCLINEFROMVISIBLE (iFirst + iLines + 1) to iDocLine
+        Get EditorMessage SCI_POSITIONFROMLINE (iDocLine + 1) to iPos
+        If (iPos < 0) ;
+            Get ByteLength to iPos
+        Function_Return iPos
+    End_Function
+
+    Procedure _ColourVisibleBlockComments
+        If (pbColourBlockComments(Self) = False) ;
+            Procedure_Return
+        Send ColourBlockCommentsTo (_VisibleEndPos(Self))
+    End_Procedure
+
+    // After a paint: did the built-in lexer colour past us on its own? Redo and repaint.
+    Procedure _CheckBlockCommentsAfterPaint
+        Integer iEndStyled
+        If (pbColourBlockComments(Self) = False or Private_pbStylingBlocks(Self)) ;
+            Procedure_Return
+        Get EditorMessage SCI_GETENDSTYLED to iEndStyled
+        If (iEndStyled > Private_piBlockStyledTo(Self)) ;
+            Send _ColourVisibleBlockComments
     End_Procedure
 
     Function StyleAt Integer iPos Returns Integer
@@ -629,10 +863,16 @@ Class cScintillaControl is a cWinControl
                 Send OnCharacterAdded SCNotify.ch
                 Case Break
             Case (iCode = SCN_MODIFIED)
+                If ((SCNotify.modificationType iAnd (SC_MOD_INSERTTEXT ior SC_MOD_DELETETEXT)) <> 0) ;
+                    Send _BlockCommentsChangedAt SCNotify.position
                 Send OnDocumentModified SCNotify.modificationType
                 Case Break
             Case (iCode = SCN_UPDATEUI)
+                Send _ColourVisibleBlockComments
                 Send OnEditorUpdateUI SCNotify.updated
+                Case Break
+            Case (iCode = SCN_PAINTED)
+                Send _CheckBlockCommentsAfterPaint
                 Case Break
             Case (iCode = SCN_DOUBLECLICK)
                 Send OnDoubleClickAt SCNotify.position SCNotify.line
