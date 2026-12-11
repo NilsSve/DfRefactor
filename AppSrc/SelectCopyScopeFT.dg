@@ -1181,7 +1181,7 @@ Function RunWorkspaceCopy Global tCopyItem[] aChosen String sNewHome String sTar
     tLibraryInfo[] aLeftOut
     String sSws sOldHome sNewSws sLeaf sStem sMsg sNewLibSws sDestWs sSrcVer sDfCli sConvertNote sLostNote sCliSaid
     Integer i iMax iPos iTotal iCheck iRetval iKept iSwsFormat iRunResult iOutputsSkipped
-    Boolean bOk bCancel bTick bSkip bConverted bVersionedLibNames
+    Boolean bOk bCancel bTick bSkip bConverted bVersionedLibNames bJsonSws
 
     Get psSWSFile of ghoApplication to sSws
     If (sSws = "" or sNewHome = "") ;
@@ -1226,6 +1226,10 @@ Function RunWorkspaceCopy Global tCopyItem[] aChosen String sNewHome String sTar
         Function_Return False
     End
 
+    // A JSON .sws (DataFlex 26+) stays JSON: its copy is written by JsonSwsLinesForCopy and configured by
+    // df-cli config instead of being converted (2026-12-11).
+    Get SwsFormatOf of hoPlan sSws to iSwsFormat
+    Move (iSwsFormat = eSwsJson) to bJsonSws
     Get CopyFileList of hoPlan aChosen sOldHome sNewHome to aFiles
     Get piCompilerOutputsSkipped of hoPlan to iOutputsSkipped     // read now - hoPlan is destroyed before the report
 
@@ -1430,7 +1434,10 @@ Function RunWorkspaceCopy Global tCopyItem[] aChosen String sNewHome String sTar
     If (iPos > 1) ;
         Move (Left(sStem, iPos - 1)) to sStem
     // asDropRaw: the unticked inside-home libraries the user agreed to leave behind (above).
-    Get NewSwsLinesDropping of hoPlan sSws sTargetVersion asDropRaw to asLines
+    If (bJsonSws = True) ;
+        Get JsonSwsLinesForCopy of hoPlan sSws sTargetVersion asDropRaw aChosen to asLines
+    Else ;
+        Get NewSwsLinesDropping of hoPlan sSws sTargetVersion asDropRaw to asLines
     If (SizeOfArray(asLines) > 0) Begin
         // The programs the copy's .sws lists, kept for the check after the conversion in 4b -
         // asLines is reused for the library headers before then.
@@ -1503,7 +1510,43 @@ Function RunWorkspaceCopy Global tCopyItem[] aChosen String sNewHome String sTar
     Move False to bConverted
     Move "" to sConvertNote
     Move "" to sLostNote
-    If (sNewSws <> "" and sTargetVersion <> "") Begin
+    /* A JSON ORIGINAL IS NOT CONVERTED - it already is the target format. What it needs instead is its
+       Programs\Config.ws, which df-cli writes from the .sws: the copied one still names the original's
+       folders and packages as the ORIGINAL's DataFlex resolved them. "df-cli config" rewrites it for the
+       copy, with the target version's df-cli - which is the step that carries a workspace from one
+       DataFlex 26+ release to the next. Run through the same capturing wrapper as the conversion. */
+    If (sNewSws <> "" and sTargetVersion <> "" and bJsonSws = True) Begin
+        Get DfCliPath to sDfCli
+        If (sDfCli = "") Begin
+            Move ("The copy keeps the JSON workspace format, set to DataFlex" * sTargetVersion + ". No df-cli.exe was found beside the selected compiler, so its Programs\Config.ws still describes the original. Run this in the copy before opening it:" + Character(10) + "   df-cli config " + '"' + sNewSws + '"') to sConvertNote
+        End
+        Else Begin
+            Send CopyPhase ("Configuring the copy for DataFlex" * sTargetVersion * "- df-cli")
+            Set piPosition    of ghoProgressBar to 0
+            Set piMaximum     of ghoProgressBar to 30
+            Set Visible_State of ghoProgressBar to True
+            Send Cursor_Wait of Cursor_Control
+            Move (DfCliCaptureIn(('config "' + sNewSws + '"'), sNewHome, CI_DfCliConvertTimeoutSecs)) to asCliLines
+            Move giLastDfCliExit to iRunResult
+            Send Cursor_Ready of Cursor_Control
+            Set Visible_State of ghoProgressBar to False
+            If (iRunResult = 0) Begin
+                Move ("The copy keeps the JSON workspace format, set to DataFlex" * sTargetVersion + ", and df-cli wrote its Programs\Config.ws for the copy.") to sConvertNote
+            End
+            Else Begin
+                Move ("The copy keeps the JSON workspace format, set to DataFlex" * sTargetVersion + ", but df-cli could NOT configure it, so its Programs\Config.ws still describes the original. A package the workspace uses may not be installed for DataFlex" * sTargetVersion + ", or may not support it yet.") to sConvertNote
+                If (iRunResult = CI_RDCRunToolTimedOut) ;
+                    Move (sConvertNote + Character(10) + Character(10) + "df-cli did not finish within" * String(CI_DfCliConvertTimeoutSecs) * "seconds and was stopped.") to sConvertNote
+                If (iRunResult = CI_RDCRunToolFailedToStart) ;
+                    Move (sConvertNote + Character(10) + Character(10) + "df-cli could not be started at all.") to sConvertNote
+                Get DfCliOutputNote (&asCliLines) 12 to sCliSaid
+                If (sCliSaid <> "") ;
+                    Move (sConvertNote + Character(10) + Character(10) + "df-cli said:" + sCliSaid) to sConvertNote
+                Move (sConvertNote + Character(10) + Character(10) + "Try it by hand in the copy:" + Character(10) + "   df-cli config " + '"' + sNewSws + '"') to sConvertNote
+            End
+        End
+    End
+    If (sNewSws <> "" and sTargetVersion <> "" and bJsonSws = False) Begin
         Get IsVersionBelow of hoPlan sTargetVersion "26.0" to bSkip
         If (bSkip = False) Begin
             Get DfCliPath to sDfCli
@@ -1765,7 +1808,7 @@ Function RunWorkspaceCopy Global tCopyItem[] aChosen String sNewHome String sTar
     End
     Else Begin
         If (iSwsFormat = eSwsJson) ;
-            Move (sMsg + Character(10) + Character(10) + "NO WORKSPACE FILE was written for the copy. This workspace's .sws is in the JSON format the DataFlex 26 Studio writes, and rewriting that form would corrupt it rather than retarget it, so it was left alone. Every copied file is in place - the copy needs a .sws of its own before it can be opened.") to sMsg
+            Move (sMsg + Character(10) + Character(10) + "NO WORKSPACE FILE was written for the copy. This workspace's .sws is in the JSON format, and no top-level " + '"df"' + " version was found in it to set to the target, so it was left alone rather than guessed at. Every copied file is in place - the copy needs a .sws of its own before it can be opened.") to sMsg
         Else ;
             Move (sMsg + Character(10) + Character(10) + "NO WORKSPACE FILE was written for the copy, so there is nothing to open yet. Every copied file is in place - the copy needs a .sws of its own before it can be opened.") to sMsg
         Send FTInfoBox sMsg "Workspace copied"
@@ -1814,31 +1857,6 @@ Function SelectMigrationCopyScope Returns tCopyItem[]
 
        Gated on psCompiler, NOT psTargetDfVersion: ResolveTargetDataFlex falls back to DFRefactor's
        OWN runtime, so the version is never blank and would silently pass a test it should fail. */
-    /* REFUSE a DF26 JSON workspace up front, before anything is asked or shown.
-
-       Not merely a courtesy. Every reader behind this step is INI-only, so a JSON workspace would
-       open a dialog with an empty grid (no declared paths resolve) and, if driven to OK, write a
-       .sws that NewSwsLines cannot produce - the guard there returns nothing rather than appending
-       INI lines to a JSON document. Saying so here means the user learns why, instead of meeting a
-       blank plan and guessing.
-
-       Checked on the FILE (SwsFormatOf reads its first non-blank character), never on the DataFlex
-       version: a DF26 workspace can still be INI, and the Studio only converts one when it
-       migrates it. */
-    Get psSWSFile of ghoApplication to sWsPath
-    If (sWsPath <> "") Begin
-        Get Create (RefClass(cWorkspaceFile)) to hoFmt
-        Get SwsFormatOf of hoFmt sWsPath to iFormat
-        Send Destroy of hoFmt
-        If (iFormat = eSwsJson) Begin
-            Move ("This workspace uses the DataFlex 26 JSON .sws format, which this step cannot read yet." + Character(10) + Character(10)) to sAsk
-            Move (sAsk + "Copying it would produce a workspace whose folders and libraries were never carried across, so the step stops here rather than making one." + Character(10) + Character(10)) to sAsk
-            Move (sAsk + "An INI-format .sws for the same workspace can be copied normally.") to sAsk
-            Send FTStopBox sAsk "JSON workspace not supported yet"
-            Function_Return aNone
-        End
-    End
-
     Get psCompiler of ghoApplication to sCompiler
     If (Trim(sCompiler) = "") Begin
         // Character(10) for the line breaks - "\n" is NOT an escape in a DataFlex string literal, it
@@ -1853,6 +1871,24 @@ Function SelectMigrationCopyScope Returns tCopyItem[]
         Get psCompiler of ghoApplication to sCompiler
         If (Trim(sCompiler) = "") ;
             Function_Return aNone
+    End
+
+    /* A JSON WORKSPACE GOES FORWARD ONLY (2026-12-11). It is copied as JSON, and only DataFlex 26 and later
+       read that format - so a copy for an earlier release would be a workspace its own Studio cannot open.
+       Asked of the FILE (SwsFormatOf), never of a version number: a DataFlex 26 workspace may still be INI. */
+    Get psSWSFile of ghoApplication to sWsPath
+    If (sWsPath <> "") Begin
+        Get Create (RefClass(cWorkspaceFile)) to hoFmt
+        Get SwsFormatOf of hoFmt sWsPath to iFormat
+        Get psTargetDfVersion of ghoApplication to sAsk
+        Move (iFormat = eSwsJson and IsVersionBelow(hoFmt, sAsk, "26.0")) to bOk
+        Send Destroy of hoFmt
+        If (bOk = True) Begin
+            Move ("This workspace uses the JSON .sws format of DataFlex 26 and later, and the selected compiler is DataFlex" * sAsk + "." + Character(10) + Character(10)) to sAsk
+            Move (sAsk + "A copy for that version could not be opened by its own Studio, so the step stops here. Choose a DataFlex 26 or later compiler to copy this workspace.") to sAsk
+            Send FTStopBox sAsk "Choose a newer DataFlex version"
+            Function_Return aNone
+        End
     End
 
     Move (oSelectCopyScope_dg(Self)) to ho

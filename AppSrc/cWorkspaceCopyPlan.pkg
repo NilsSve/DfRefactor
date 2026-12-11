@@ -90,6 +90,296 @@ Class cWorkspaceCopyPlan is a cLibraryInventory
         Function_Return eCopyDeclaredOther
     End_Function
 
+    /* ---- JSON workspaces (DataFlex 26+) - added 2026-12-11 ------------------------------------------
+
+       Nils 2026-12-11: copying a workspace refused a JSON .sws, so DFRefactor itself could only be copied
+       through a DataFlex 25 workspace file kept for that purpose - and the step that should carry a
+       workspace from DataFlex 26 to 27 could not read a DataFlex 26 workspace at all. A JSON .sws holds
+       its folders in "paths" and its libraries in "dependencies", relative to the .sws's own folder; the
+       Programs\Config.ws beside it is written by df-cli from the .sws, so it is never read here. */
+
+    // The workspace home a copy is taken from: the .sws's own folder for a JSON workspace, the .ws
+    // file's Home= for an INI one. "" when it cannot be told.
+    Function CopyHomeOf String sSwsFile Returns String
+        String sWsFile sHome
+
+        If (sSwsFile = "") ;
+            Function_Return ""
+        If (SwsFormatOf(Self, sSwsFile) = eSwsJson) Begin
+            Get _FolderOf sSwsFile to sHome
+            Function_Return (RemoveFolderSeperator(Self, sHome))
+        End
+        Get WorkspaceConfigFile sSwsFile to sWsFile
+        If (sWsFile = "") ;
+            Function_Return ""
+        Get WorkspaceHomeFromConfig sWsFile to sHome
+        Function_Return sHome
+    End_Function
+
+    // Appends "<sKey>=<value>" for each value that names something on disk (sHome resolves the relative
+    // ones). The reader fills in DataFlex's default folders for keys the .sws leaves out (AppSrc, Help,
+    // ...), and a default folder the workspace never made is not a row to offer.
+    Procedure _AddJsonPathEntries String sKey String[] asValues String sHome String[] ByRef asOut
+        String sValue sAbs
+        Integer i iMax
+
+        Move (SizeOfArray(asValues) - 1) to iMax
+        For i from 0 to iMax
+            Move (Replaces("/", Trim(asValues[i]), "\")) to sValue
+            If (sValue <> "") Begin
+                Get _ResolvePath sHome sValue to sAbs
+                If (sAbs <> "" and vFilePathExists(sAbs) <> 0) ;
+                    Move (sKey + "=" + sValue) to asOut[SizeOfArray(asOut)]
+            End
+        Loop
+    End_Procedure
+
+    /* A JSON workspace's folders as the "Key=value" lines an INI .ws [Workspace] section holds - the
+       key names the .ws uses (AppSrcPath, DataPath, ...), so every rule written for those lines (the row
+       roles, the shared-path report) applies unchanged. One line per folder; slashes folded to "\". */
+    Function _JsonPathEntries String sSwsFile Returns String[]
+        tSwsFile Sws
+        String[] asOut asOne
+        String sHome
+
+        If (vFilePathExists(sSwsFile) = 0) ;
+            Function_Return asOut
+        Move (rfReadSwsJsonFile(sSwsFile)) to Sws
+        If (Sws.sDfVersion = "") ;
+            Function_Return asOut
+        Get CopyHomeOf sSwsFile to sHome
+        Send _AddJsonPathEntries "AppSrcPath"  Sws.Paths.asAppSrc   sHome (&asOut)
+        Send _AddJsonPathEntries "DDSrcPath"   Sws.Paths.asDdSrc    sHome (&asOut)
+        Send _AddJsonPathEntries "DataPath"    Sws.Paths.asData     sHome (&asOut)
+        Send _AddJsonPathEntries "AppHTMLPath" Sws.Paths.asAppHtml  sHome (&asOut)
+        Send _AddJsonPathEntries "BitmapPath"  Sws.Paths.asBitmap   sHome (&asOut)
+        Send _AddJsonPathEntries "HelpPath"    Sws.Paths.asHelp     sHome (&asOut)
+        Send _AddJsonPathEntries "ProgramPath" Sws.Paths.asPrograms sHome (&asOut)
+        Move Sws.Paths.sIdeSrc to asOne[0]
+        Send _AddJsonPathEntries "IdeSrcPath"  asOne                sHome (&asOut)
+        Move Sws.Paths.sFileList to asOne[0]
+        Send _AddJsonPathEntries "FileList"    asOne                sHome (&asOut)
+        Function_Return asOut
+    End_Function
+
+    // Is sFolder inside the machine's DataFlex package cache?
+    Function _IsInsidePackageCache String sFolder Returns Boolean
+        String sRoot sLow
+
+        Get PackageCacheRoot to sRoot
+        If (sRoot = "" or sFolder = "") ;
+            Function_Return False
+        Move (Lowercase(vFolderFormat(sRoot))) to sRoot
+        Move (Lowercase(vFolderFormat(sFolder))) to sLow
+        Function_Return (Left(sLow, Length(sRoot)) = sRoot)
+    End_Function
+
+    /* Where a declared path points in the COPY - the rule RewrittenWorkspaceLines applies to each .ws
+       line, shared with the JSON writer below. "" means "leave it exactly as written".
+         - inside the old home  -> ".\rest", so it follows the copy;
+         - outside, and the plan carries it -> ".\leaf", unless it lands BESIDE the new home: there a
+           path like "..\Libraries\X" resolves against the copy just as it did against the original,
+           and rewriting it would break what already works;
+         - outside and not carried -> unchanged: the copy shares it (PathsSharedWithOriginal says so). */
+    Function _CopiedPathValue String sValue String sHome tCopyItem[] aItems Returns String
+        String sAbs sRel sLeaf
+        Boolean bBeside
+
+        Get _ResolvePath sHome sValue to sAbs
+        Get _RelativeToHome sAbs sHome to sRel
+        If (sRel <> "") ;
+            Function_Return sRel
+        Get _SelectedLeafFor aItems sAbs to sLeaf
+        If (sLeaf = "") ;
+            Function_Return ""
+        Get _MirrorsBesideHome sAbs sHome to bBeside
+        If (bBeside = True) ;
+            Function_Return ""
+        Function_Return (".\" + sLeaf)
+    End_Function
+
+    // How much a line of JSON changes the nesting of sOpen / sClose ("{" "}" or "[" "]"), counting only
+    // characters outside string literals - a path or a description may hold either.
+    Function _JsonNestingDelta String sLine String sOpen String sClose Returns Integer
+        Integer iCh iLen iDelta
+        String sCh
+        Boolean bInString bEscaped
+
+        Move (Length(sLine)) to iLen
+        For iCh from 1 to iLen
+            Move (Mid(sLine, 1, iCh)) to sCh
+            If (bEscaped = True) Begin
+                Move False to bEscaped
+            End
+            Else If (bInString = True and sCh = "\") Begin
+                Move True to bEscaped
+            End
+            Else If (sCh = '"') Begin
+                Move (not(bInString)) to bInString
+            End
+            Else If (bInString = False) Begin
+                If (sCh = sOpen) ;
+                    Increment iDelta
+                If (sCh = sClose) ;
+                    Decrement iDelta
+            End
+        Loop
+        Function_Return iDelta
+    End_Function
+
+    // Appends every value of asFrom to asTo.
+    Procedure _AppendValues String[] asFrom String[] ByRef asTo
+        Integer i iMax
+        Move (SizeOfArray(asFrom) - 1) to iMax
+        For i from 0 to iMax
+            Move asFrom[i] to asTo[SizeOfArray(asTo)]
+        Loop
+    End_Procedure
+
+    /* The COPY's .sws when the original is JSON: the original's text with three things changed, and
+       every other byte left as it was - TEXT SURGERY, for the reason _WriteSwsJsonDependencies gives:
+       a parse and re-serialise would drop every key this tool does not model.
+         1. "df" (top level only) becomes sTargetVersion;
+         2. a path "dependencies" entry the user chose to leave behind (asDropRaw - an unticked library
+            inside the workspace) is removed, with the comma before it when it was the last element;
+         3. an ABSOLUTE path - in "paths" or a path dependency - is repointed by _CopiedPathValue, so the
+            copy never compiles against the original's folders. Relative paths need nothing.
+       Package dependencies are left as they are: df-cli resolves them for the copy.
+       Empty return = not written (not JSON, unreadable, or no top-level "df" to retarget). */
+    Function JsonSwsLinesForCopy String sSwsFile String sTargetVersion String[] asDropRaw tCopyItem[] aItems Returns String[]
+        tSwsFile Sws
+        String[] asLines asOut asNone asOld asNew asDrop asValues
+        String sHome sLine sTrim sRest sValue sNew sElem sIndent
+        Integer i iMax j jMax iBrace iBracket iLastElem iPos
+        Boolean bDfDone bInDeps bOpened bComma bSkip
+
+        If (sTargetVersion = "") ;
+            Function_Return asNone
+        If (SwsFormatOf(Self, sSwsFile) <> eSwsJson) ;
+            Function_Return asNone
+        Move (rfReadEncodedFileAsStringArray(sSwsFile)) to asLines
+        If (SizeOfArray(asLines) = 0) ;
+            Function_Return asNone
+        Get CopyHomeOf sSwsFile to sHome
+        Move (rfReadSwsJsonFile(sSwsFile)) to Sws
+
+        // ---- the absolute paths that move with the copy -----------------------------------------
+        Send _AppendValues Sws.Paths.asAppSrc   (&asValues)
+        Send _AppendValues Sws.Paths.asDdSrc    (&asValues)
+        Send _AppendValues Sws.Paths.asData     (&asValues)
+        Send _AppendValues Sws.Paths.asAppHtml  (&asValues)
+        Send _AppendValues Sws.Paths.asIndexHtml (&asValues)
+        Send _AppendValues Sws.Paths.asBitmap   (&asValues)
+        Send _AppendValues Sws.Paths.asHelp     (&asValues)
+        Send _AppendValues Sws.Paths.asPrograms (&asValues)
+        Move Sws.Paths.sIdeSrc        to asValues[SizeOfArray(asValues)]
+        Move Sws.Paths.sFileList      to asValues[SizeOfArray(asValues)]
+        Move Sws.Paths.sConfigFile    to asValues[SizeOfArray(asValues)]
+        Move Sws.Paths.sConnectionIni to asValues[SizeOfArray(asValues)]
+        Move (SizeOfArray(Sws.aDependencies) - 1) to iMax
+        For i from 0 to iMax
+            If (Sws.aDependencies[i].bIsObject = False) ;
+                Move Sws.aDependencies[i].sPath to asValues[SizeOfArray(asValues)]
+        Loop
+        Move (SizeOfArray(asValues) - 1) to iMax
+        For i from 0 to iMax
+            Move (Trim(asValues[i])) to sValue
+            If (_IsAbsolutePath(Self, Replaces("/", sValue, "\"))) Begin
+                Get _CopiedPathValue (Replaces("/", sValue, "\")) sHome aItems to sNew
+                If (sNew <> "") Begin
+                    If (sNew = ".\") ;
+                        Move "." to sNew
+                    If (Left(sNew, 2) = ".\") ;
+                        Move (Right(sNew, Length(sNew) - 2)) to sNew
+                    Move (Replaces("\", sNew, "/")) to sNew
+                    Move (_JsonQuoted(Self, sValue)) to asOld[SizeOfArray(asOld)]
+                    Move (_JsonQuoted(Self, sNew)) to asNew[SizeOfArray(asNew)]
+                End
+            End
+        Loop
+
+        // ---- the dependency entries to leave out, compared the way they are written --------------
+        Move (SizeOfArray(asDropRaw) - 1) to iMax
+        For i from 0 to iMax
+            Move (Lowercase(Replaces("/", Trim(asDropRaw[i]), "\"))) to asDrop[SizeOfArray(asDrop)]
+        Loop
+
+        Move -1 to iLastElem
+        Move (SizeOfArray(asLines) - 1) to iMax
+        Move (SizeOfArray(asOld) - 1) to jMax
+        For i from 0 to iMax
+            Move (Replaces(Character(13), asLines[i], "")) to sLine
+            Move (Trim(sLine)) to sTrim
+            Move False to bSkip
+
+            // 1. "df" at the top level of the document
+            If (bDfDone = False and iBrace = 1 and Left(sTrim, 4) = '"df"') Begin
+                Move (Trim(Right(sTrim, Length(sTrim) - 4))) to sRest
+                If (Left(sRest, 1) = ":") Begin
+                    Move (Pos('"', sLine)) to iPos
+                    Move (Left(sLine, iPos - 1)) to sIndent
+                    Move (sIndent + '"df": ' + sTargetVersion) to sLine
+                    If (Right(sTrim, 1) = ",") ;
+                        Move (sLine + ",") to sLine
+                    Move True to bDfDone
+                End
+            End
+
+            // 2. a dependency entry the user left out
+            If (bInDeps = True and Left(sTrim, 1) = '"') Begin
+                Move sTrim to sElem
+                Move (Right(sElem, 1) = ",") to bComma
+                If (bComma = True) ;
+                    Move (Left(sElem, Length(sElem) - 1)) to sElem
+                Move (Trim(sElem)) to sElem
+                If (Length(sElem) > 1 and Right(sElem, 1) = '"') Begin
+                    Move (Mid(sElem, Length(sElem) - 2, 2)) to sValue
+                    Move (Replaces("\\", sValue, "\")) to sValue
+                    Move (Lowercase(Replaces("/", sValue, "\"))) to sValue
+                    If (SearchArray(sValue, asDrop) <> -1) Begin
+                        Move True to bSkip
+                        // The last element went: the one before it must not keep its comma.
+                        If (bComma = False and iLastElem >= 0) Begin
+                            If (Right(asOut[iLastElem], 1) = ",") ;
+                                Move (Left(asOut[iLastElem], Length(asOut[iLastElem]) - 1)) to asOut[iLastElem]
+                        End
+                    End
+                End
+            End
+
+            // 3. the absolute paths
+            If (bSkip = False) Begin
+                For j from 0 to jMax
+                    Move (Replaces(asOld[j], sLine, asNew[j])) to sLine
+                Loop
+                Move sLine to asOut[SizeOfArray(asOut)]
+                If (bInDeps = True and sTrim <> "") ;
+                    Move (SizeOfArray(asOut) - 1) to iLastElem
+            End
+
+            // The nesting AFTER this line. The "dependencies" array is entered on its key line and left
+            // when its brackets balance again - "dependencies": [] on one line is never entered.
+            If (bInDeps = True) Begin
+                Move (iBracket + _JsonNestingDelta(Self, sLine, "[", "]")) to iBracket
+                If (iBracket > 0) ;
+                    Move True to bOpened
+                If (bOpened = True and iBracket <= 0) ;
+                    Move False to bInDeps
+            End
+            Else If (iBrace = 1 and Left(sTrim, 14) = '"dependencies"') Begin
+                Move (_JsonNestingDelta(Self, sLine, "[", "]")) to iBracket
+                Move (iBracket > 0) to bOpened
+                Move (bOpened = True or Pos("[", sTrim) = 0) to bInDeps
+                Move -1 to iLastElem
+            End
+            Move (iBrace + _JsonNestingDelta(Self, sLine, "{", "}")) to iBrace
+        Loop
+
+        If (bDfDone = False) ;
+            Function_Return asNone
+        Function_Return asOut
+    End_Function
+
     /* A declared path that CANNOT be a copy row, however legitimately it is declared.
 
        Found in the wild 2026-08-05: a real .ws carries "Path=c:\". The rule that makes a row out of
@@ -247,12 +537,18 @@ Class cWorkspaceCopyPlan is a cLibraryInventory
         String sWsFile sHome sEntry sKey sValue sPart
         Integer i iMax j jMax iPos eRole iRow
 
-        Get WorkspaceConfigFile sSwsFile to sWsFile
-        If (sWsFile = "") ;
-            Function_Return aItems
-        Get WorkspaceHomeFromConfig sWsFile to sHome
-
-        Get SwsSectionEntries sWsFile "Workspace" to asEntries
+        // A JSON .sws (DataFlex 26+) carries its folders itself, in "paths" - there is no .ws to read.
+        If (SwsFormatOf(Self, sSwsFile) = eSwsJson) Begin
+            Get CopyHomeOf sSwsFile to sHome
+            Get _JsonPathEntries sSwsFile to asEntries
+        End
+        Else Begin
+            Get WorkspaceConfigFile sSwsFile to sWsFile
+            If (sWsFile = "") ;
+                Function_Return aItems
+            Get WorkspaceHomeFromConfig sWsFile to sHome
+            Get SwsSectionEntries sWsFile "Workspace" to asEntries
+        End
         Move (SizeOfArray(asEntries) - 1) to iMax
         For i from 0 to iMax
             Move asEntries[i] to sEntry
@@ -329,6 +625,14 @@ Class cWorkspaceCopyPlan is a cLibraryInventory
             Move "" to sRoot
             If (aLibs[i].bFound = True) ;
                 Get LibraryRootFolder aLibs[i].sFolder to sRoot
+            /* A PACKAGE IS NOT COPIED (2026-12-11, JSON workspaces). It lives in the machine's package
+               cache, shared by every workspace, and the copy's .sws names it by version - df-cli
+               resolves it for the copy as it does for the original. A row for its cache folder would
+               copy a shared install into the new home. */
+            If (aLibs[i].eStatus = eLibPackage or aLibs[i].eStatus = eLibPackageMismatch) ;
+                Move "" to sRoot
+            If (sRoot <> "" and _IsInsidePackageCache(Self, sRoot)) ;
+                Move "" to sRoot
             Move (Lowercase(RemoveFolderSeperator(Self, sRoot))) to sRootKey
             If (sRoot <> "" and (SearchArray(sRootKey, asSeenRoots)) <> -1) ;
                 Move "" to sRoot
@@ -374,17 +678,14 @@ Class cWorkspaceCopyPlan is a cLibraryInventory
     Function UndeclaredCopyItems String sSwsFile tCopyItem[] aKnown Returns tCopyItem[]
         tCopyItem[] aItems
         tRFSearchResult[] asDirs
-        String sWsFile sHome sPath sName sNoKey
+        String sHome sPath sName sNoKey
         Integer i iMax eRole
         Boolean bCovered
 
         // See LibraryCopyItems - an empty string LITERAL as a message argument gets dropped.
         Move "" to sNoKey
 
-        Get WorkspaceConfigFile sSwsFile to sWsFile
-        If (sWsFile = "") ;
-            Function_Return aItems
-        Get WorkspaceHomeFromConfig sWsFile to sHome
+        Get CopyHomeOf sSwsFile to sHome
         If (sHome = "") ;
             Function_Return aItems
 
@@ -536,7 +837,7 @@ Class cWorkspaceCopyPlan is a cLibraryInventory
        Returns the whole file's lines, so the caller writes it out verbatim. */
     Function RewrittenWorkspaceLines String sSwsFile String sNewHome tCopyItem[] aItems Returns String[]
         String[] asLines asOut
-        String sWsFile sHome sLine sTrim sKey sValue sAbs sRel sLeaf
+        String sWsFile sHome sLine sTrim sKey sValue sNew
         Integer i iMax iPos
 
         Get WorkspaceConfigFile sSwsFile to sWsFile
@@ -555,21 +856,9 @@ Class cWorkspaceCopyPlan is a cLibraryInventory
                 Move (Trim(Mid(sTrim, (Length(sTrim) - iPos), (iPos + 1)))) to sValue
                 If (Lowercase(sKey) <> "home" and sValue <> "" and ;
                     (Right(Lowercase(sKey), 4) = "path" or Lowercase(sKey) = "filelist")) Begin
-                    Get _ResolvePath sHome sValue to sAbs
-                    Get _RelativeToHome sAbs sHome to sRel
-                    If (sRel <> "") Begin
-                        Move (sKey + "=" + sRel) to sLine
-                    End
-                    Else Begin
-                        // Outside the home: repoint only if the plan says it travels, AND it
-                        // travels to a different relative position. A row that lands BESIDE the
-                        // new home keeps the exact path it was written with - "..\Libraries\X"
-                        // resolves against the copy just as it did against the original, so
-                        // rewriting it would break what already works.
-                        Get _SelectedLeafFor aItems sAbs to sLeaf
-                        If (sLeaf <> "" and _MirrorsBesideHome(Self, sAbs, sHome) = False) ;
-                            Move (sKey + "=.\" + sLeaf) to sLine
-                    End
+                    Get _CopiedPathValue sValue sHome aItems to sNew
+                    If (sNew <> "") ;
+                        Move (sKey + "=" + sNew) to sLine
                 End
             End
             Move sLine to asOut[SizeOfArray(asOut)]
@@ -608,11 +897,17 @@ Class cWorkspaceCopyPlan is a cLibraryInventory
         String sWsFile sHome sTrim sKey sValue sAbs sRel sLeaf
         Integer i iMax iPos
 
-        Get WorkspaceConfigFile sSwsFile to sWsFile
-        If (sWsFile = "") ;
-            Function_Return asOut
-        Get WorkspaceHomeFromConfig sWsFile to sHome
-        Move (rfReadEncodedFileAsStringArray(sWsFile)) to asLines
+        If (SwsFormatOf(Self, sSwsFile) = eSwsJson) Begin
+            Get CopyHomeOf sSwsFile to sHome
+            Get _JsonPathEntries sSwsFile to asLines
+        End
+        Else Begin
+            Get WorkspaceConfigFile sSwsFile to sWsFile
+            If (sWsFile = "") ;
+                Function_Return asOut
+            Get WorkspaceHomeFromConfig sWsFile to sHome
+            Move (rfReadEncodedFileAsStringArray(sWsFile)) to asLines
+        End
 
         Move (SizeOfArray(asLines) - 1) to iMax
         For i from 0 to iMax

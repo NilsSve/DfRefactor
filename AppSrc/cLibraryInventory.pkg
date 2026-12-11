@@ -17,6 +17,7 @@ Use RefactorConstants.h.pkg
 Use RefactorFileIO.pkg
 Use cEncodingHelpers.pkg         // rfHtmlEscape and the encoding helpers
 Use JsonEnhancement.pkg          // MemberEnh / MemberValueEnh - the .sws.lock and a package's .sws
+Use SwsFileReader.pkg            // rfReadSwsJsonFile - the JSON .sws reader behind the SwsJson* readers
 
 /*  cLibraryInventory - what shared libraries does a workspace use, and where do they stand
     against the DataFlex version we are moving it to?
@@ -1018,19 +1019,20 @@ Class cLibraryInventory is a cObject
         Function_Return (Trim(sVersion))
     End_Function
 
-    /* HOOK for JSON-format .sws (DataFlex 26+), which carry the version as JSON rather than an
-       INI [Properties] block. Returns "" today, so SwsDataFlexVersion falls through to the INI
-       reader.
-
-       Deliberately NOT wired to cRefactorApplication.ReadSwsJsonFile: that would put a
-       ghoApplication reference inside this class, which reintroduces exactly the coupling this
-       class exists to avoid - and a compile-order dependency besides. Every workspace and library
-       .sws on this machine is INI-format today (the 2026-07-30 survey read 235 of them), and
-       vwin32fh's own DF26 support arrived as a commit titled "Adding a df26 sws file (ini
-       format)". Override this in a subclass, or pass the parsed version in, when a JSON .sws
-       actually turns up. */
+    /* The "df" member of a JSON .sws (DataFlex 26+) - the JSON counterpart of [Properties] Version=.
+       Guarded on existence because rfReadSwsJsonFile pops an Info_Box on a missing file, and this is
+       asked for every library a workspace declares, including the ones that are not there.
+       READ HERE since 2026-12-11. It was a stub filled in only by cLibraryInventoryApp, because the reader was a
+       method of the application object; it is now a library global, so the console test runner and every
+       plain cLibraryInventory (cWorkspaceCopyPlan among them) read a JSON workspace too. */
     Function SwsJsonVersion String sSwsFile Returns String
-        Function_Return ""
+        tSwsFile Sws
+        If (vFilePathExists(sSwsFile) = 0) ;
+            Function_Return ""
+        If (SwsFormatOf(Self, sSwsFile) <> eSwsJson) ;
+            Function_Return ""
+        Move (rfReadSwsJsonFile(sSwsFile)) to Sws
+        Function_Return Sws.sDfVersion
     End_Function
 
     /* A DataFlex version string as a COMPARABLE integer: "19.1" -> 19001, "25.0" -> 25000.
@@ -1138,17 +1140,23 @@ Class cLibraryInventory is a cObject
         Function_Return (iMin > 0 or iMax > 0)
     End_Function
 
-    /* HOOK: the df-min / df-max a PACKAGE declares in its own cached df.sws.
-
-       Stubbed to "" here for the same reason the other JSON hooks are - reading it needs
-       cJsonObject through cRefactorApplication.ReadSwsJsonFile, and a ghoApplication reference in
-       this class would make it unusable from the console runner. cLibraryInventoryApp fills it in.
-
-       A host without that subclass sees no range, and every package row correctly falls back to
-       "managed by df-cli" with no verdict. */
+    /* The df-min / df-max a PACKAGE declares in its own cached df.sws. Guarded on existence AND on the
+       file being JSON: it is asked once per package row, including rows whose cache entry is absent. No range
+       read means every package row falls back to "managed by df-cli" with no verdict. */
     Procedure SwsPackageDfRange String sSwsFile String ByRef sMin String ByRef sMax
+        tSwsFile Sws
+
         Move "" to sMin
         Move "" to sMax
+        If (sSwsFile = "") ;
+            Procedure_Return
+        If (vFilePathExists(sSwsFile) = 0) ;
+            Procedure_Return
+        If (SwsFormatOf(Self, sSwsFile) <> eSwsJson) ;
+            Procedure_Return
+        Move (rfReadSwsJsonFile(sSwsFile)) to Sws
+        Move Sws.Package.sDfMin to sMin
+        Move Sws.Package.sDfMax to sMax
     End_Procedure
 
     Function IsVersionBelow String sVersion String sTarget Returns Boolean
@@ -1161,58 +1169,86 @@ Class cLibraryInventory is a cObject
         Function_Return (iVer < iTarget)
     End_Function
 
-    /* HOOK for a JSON-format .sws (DataFlex 26+), whose libraries are its "dependencies" array.
-
-       Returns "" here, exactly like SwsJsonVersion above and for the same reason: parsing JSON
-       needs cJsonObject and the workspace reader that owns it (cRefactorApplication.ReadSwsJsonFile,
-       which already handles both dependency shapes), and reaching for ghoApplication from this class
-       would break the console test runner - it declares a plain cApplication, so every
-       "of ghoApplication" would silently return nothing.
-
-       cLibraryInventoryApp (cFTLibraryReport.pkg) overrides this where the app object exists. Any
-       host without that subclass sees a JSON workspace as having no libraries, which is why
-       SwsLibraryEntries below is the ONLY caller - one place to be wrong, and one place to fix. */
+    /* The "dependencies" array of a JSON .sws as plain entry strings - the counterpart of [Libraries].
+       OBJECT-FORM dependencies ({source, version, sws}) are left out: they have no path to resolve, no version
+       to read off disk and no folder to scan, so a row for one would be "not found" for the wrong reason
+       (SwsJsonObjectDependencies lists them). Paths come back with forward slashes, as df-cli writes them;
+       NormalizePath and _ResolvePath fold them, so a JSON entry resolves exactly like an INI one. */
     Function SwsJsonLibraryEntries String sSwsFile Returns String[]
-        String[] asNone
-        Function_Return asNone
+        tSwsFile Sws
+        String[] asOut
+        String sPath
+        Integer i iMax
+
+        If (vFilePathExists(sSwsFile) = 0) ;
+            Function_Return asOut
+        Move (rfReadSwsJsonFile(sSwsFile)) to Sws
+        Move (SizeOfArray(Sws.aDependencies) - 1) to iMax
+        For i from 0 to iMax
+            If (Sws.aDependencies[i].bIsObject = False) Begin
+                Move (Trim(Sws.aDependencies[i].sPath)) to sPath
+                If (sPath <> "") ;
+                    Move sPath to asOut[-1]
+            End
+        Loop
+        Function_Return asOut
     End_Function
 
-    /* How many dependencies are the OBJECT form ({source, version, sws}) - a git or file dependency
-       that SwsJsonLibraryEntries deliberately leaves out, because it has no path to resolve and no
-       version to read off disk.
-
-       Counted rather than ignored. Dropping rows without saying so is precisely how the old library
-       report came to describe a six-library workspace as having four; a caller can now state the
-       omission instead of quietly shortening its own list. Same hook rule as the two above - 0 here,
-       answered by cLibraryInventoryApp where the JSON reader lives. */
+    /* How many dependencies are the OBJECT form - counted, not dropped, so a screen can say they
+       exist rather than quietly listing fewer rows than the file has. */
     Function SwsJsonObjectDependencyCount String sSwsFile Returns Integer
-        Function_Return 0
+        tSwsFile Sws
+        Integer i iMax iCount
+
+        If (vFilePathExists(sSwsFile) = 0) ;
+            Function_Return 0
+        If (SwsFormatOf(Self, sSwsFile) <> eSwsJson) ;
+            Function_Return 0
+        Move (rfReadSwsJsonFile(sSwsFile)) to Sws
+        Move 0 to iCount
+        Move (SizeOfArray(Sws.aDependencies) - 1) to iMax
+        For i from 0 to iMax
+            If (Sws.aDependencies[i].bIsObject = True) ;
+                Increment iCount
+        Loop
+        Function_Return iCount
     End_Function
 
-    /* THE OBJECT DEPENDENCIES THEMSELVES, not just how many (2026-08-14).
-
-       Counting them was enough while nothing here could act on one. Now that a package can be
-       ADDED (AddPackageFT) and removed (df-cli package uninstall), a count is the wrong shape of
-       answer - the Libraries dialog has to show each one and let it be selected.
-
-       Same hook rule as its neighbours: empty here, answered by cLibraryInventoryApp where the
-       JSON reader lives, so the console test runner is not dragged into needing ghoApplication. */
+    /* The object dependencies themselves, in file order - the Libraries dialog shows each one and
+       lets it be selected (a package can be added and removed). */
     Function SwsJsonObjectDependencies String sSwsFile Returns tSwsDependency[]
-        tSwsDependency[] aNone
-        Function_Return aNone
+        tSwsFile Sws
+        tSwsDependency[] aOut aNone
+        Integer i iMax iRow
+
+        If (vFilePathExists(sSwsFile) = 0) ;
+            Function_Return aNone
+        If (SwsFormatOf(Self, sSwsFile) <> eSwsJson) ;
+            Function_Return aNone
+        Move (rfReadSwsJsonFile(sSwsFile)) to Sws
+        Move (SizeOfArray(Sws.aDependencies) - 1) to iMax
+        For i from 0 to iMax
+            If (Sws.aDependencies[i].bIsObject = True) Begin
+                Move (SizeOfArray(aOut)) to iRow
+                Move Sws.aDependencies[i] to aOut[iRow]
+            End
+        Loop
+        Function_Return aOut
     End_Function
 
-    /* The workspace OVERRIDES - what this workspace says a dependency should really be.
-
-       DataFlex 26 lets a workspace override a version or an alternate .sws for something one of
-       its LIBRARIES declares, and "only root-workspace overrides take effect" (tSwsFile.aOverrides).
-       That matters on screen: a card can otherwise state the version a library declares while the
-       build uses another one entirely, which is a readout quietly disagreeing with the compiler.
-
-       Same hook rule as its neighbours - empty here, answered by cLibraryInventoryApp. */
+    /* The workspace OVERRIDES - what this workspace says a dependency should really be. Only
+       root-workspace overrides take effect (tSwsFile.aOverrides), so a card can show the version the build
+       will really use rather than the one a library declares. */
     Function SwsJsonOverrides String sSwsFile Returns tSwsOverride[]
+        tSwsFile Sws
         tSwsOverride[] aNone
-        Function_Return aNone
+
+        If (vFilePathExists(sSwsFile) = 0) ;
+            Function_Return aNone
+        If (SwsFormatOf(Self, sSwsFile) <> eSwsJson) ;
+            Function_Return aNone
+        Move (rfReadSwsJsonFile(sSwsFile)) to Sws
+        Function_Return Sws.aOverrides
     End_Function
 
     /* The RAW library entries of a .sws, in file order - the paths as written, unresolved.

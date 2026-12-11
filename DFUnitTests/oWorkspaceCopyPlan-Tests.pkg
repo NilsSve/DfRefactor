@@ -1584,4 +1584,207 @@ Use WorkspaceCopyRecord.pkg      // the copy record's pure half
             Send AssertSAreEqual "" (WorkspaceCopyRecordPath(""))
         End_Procedure
 
+        /* ---- JSON workspaces (DataFlex 26+), 2026-12-11 ---------------------------------------------
+
+           The fixture: Json.sws holding its folders in "paths" (one of them ABSOLUTE, inside the home) and
+           four dependencies - two path libraries (Alpha, Beta), a git object, and a package name - plus a
+           description with a brace and a bracket inside a string, which the writer must not count. No
+           Help folder: the reader's default "Help" names nothing on disk and must not become a row. */
+        Function _BuildJsonFixture Returns String
+            String sRoot sSws sEsc
+            String[] asSws asLib asFolders
+            Integer i iMax
+            Boolean bOk
+
+            Get _CopyTestRoot to sRoot
+            Move "AppSrc"           to asFolders[0]
+            Move "AppSrc2"          to asFolders[1]
+            Move "Data"             to asFolders[2]
+            Move "Programs"         to asFolders[3]
+            Move "Libraries\Alpha"  to asFolders[4]
+            Move "Libraries\Beta"   to asFolders[5]
+            Move (SizeOfArray(asFolders) - 1) to iMax
+            For i from 0 to iMax
+                Move (rfDirectoryCreateEx((sRoot + asFolders[i] + "\"), False)) to bOk
+                Send Assert bOk ("could not create fixture folder " + asFolders[i])
+            Loop
+            Move "[Properties]" to asLib[0]
+            Move "Version=26.0" to asLib[1]
+            Send _WriteLines asLib (sRoot + "Libraries\Alpha\AlphaLibrary26.0.sws")
+            Send _WriteLines asLib (sRoot + "Libraries\Beta\BetaLibrary26.0.sws")
+
+            Move (Replaces("\", sRoot, "\\")) to sEsc
+            Move '{'                                                   to asSws[0]
+            Move '    "dependencies": ['                               to asSws[1]
+            Move '        "Libraries/Alpha/AlphaLibrary26.0.sws",'     to asSws[2]
+            Move '        "DataFlex-dev/Web UI FlexTron#1.0.56",'      to asSws[3]
+            Move '        {'                                           to asSws[4]
+            Move '            "source": "https://example.invalid/Library-X.git",' to asSws[5]
+            Move '            "sws": "X.sws",'                         to asSws[6]
+            Move '            "version": "1.0.0"'                      to asSws[7]
+            Move '        },'                                          to asSws[8]
+            Move '        "Libraries/Beta/BetaLibrary26.0.sws"'        to asSws[9]
+            Move '    ],'                                              to asSws[10]
+            Move '    "df": 26.0,'                                     to asSws[11]
+            Move '    "description": "a {brace} and [bracket] in a string",' to asSws[12]
+            Move '    "paths": {'                                      to asSws[13]
+            Move '        "appSrc": ['                                 to asSws[14]
+            Move ('            "' + sEsc + 'AppSrc",')                 to asSws[15]
+            Move '            "AppSrc2"'                               to asSws[16]
+            Move '        ],'                                          to asSws[17]
+            Move '        "data": "Data"'                              to asSws[18]
+            Move '    },'                                              to asSws[19]
+            Move '    "projects": [ "Main.src" ]'                      to asSws[20]
+            Move '}'                                                   to asSws[21]
+            Move (sRoot + "Json.sws") to sSws
+            Send _WriteLines asSws sSws
+            Function_Return sSws
+        End_Function
+
+        // A JSON workspace's folders and path libraries become rows; a default folder that is not on
+        // disk does not, and nothing inside the package cache does.
+        { Published = True }
+        Procedure CopyPlan_JsonWorkspaceFoldersAndLibrariesBecomeRows
+            Handle ho
+            String sSws sCache
+            tCopyItem[] aItems
+            Integer iRow i iMax
+
+            Get _BuildJsonFixture to sSws
+            Get Create (RefClass(cWorkspaceCopyPlan)) to ho
+            Get BuildCopyPlan of ho sSws to aItems
+            Get _RowByName aItems "AppSrc" to iRow
+            Send Assert (iRow >= 0) "the absolute appSrc folder produced no row"
+            If (iRow >= 0) ;
+                Send AssertIAreEqual eCopySource aItems[iRow].eRole "AppSrc"
+            Get _RowByName aItems "AppSrc2" to iRow
+            Send Assert (iRow >= 0) "the second appSrc folder produced no row"
+            Get _RowByName aItems "Data" to iRow
+            Send Assert (iRow >= 0) "the data folder produced no row"
+            If (iRow >= 0) ;
+                Send AssertIAreEqual eCopyData aItems[iRow].eRole "Data"
+            Get _RowByName aItems "Programs" to iRow
+            Send Assert (iRow >= 0) "the default Programs folder produced no row"
+            If (iRow >= 0) ;
+                Send AssertIAreEqual eCopyOutput aItems[iRow].eRole "Programs"
+            Send AssertIAreEqual -1 (_RowByName(Self, aItems, "Help")) "a default folder that is not on disk is no row"
+            Get _RowByName aItems "Alpha" to iRow
+            Send Assert (iRow >= 0) "the Alpha path library produced no row"
+            If (iRow >= 0) ;
+                Send AssertIAreEqual eCopyLibrary aItems[iRow].eRole "Alpha"
+            Send Assert (_RowByName(Self, aItems, "Beta") >= 0) "the Beta path library produced no row"
+            Get PackageCacheRoot of ho to sCache
+            Move (SizeOfArray(aItems) - 1) to iMax
+            For i from 0 to iMax
+                Send Assert (Left(Lowercase(aItems[i].sPath), Length(sCache)) <> Lowercase(sCache)) ("a package cache folder became a row: " + aItems[i].sPath)
+            Loop
+            Send Destroy of ho
+            Send _RemoveFixture
+        End_Procedure
+
+        /* The copy's .sws: "df" set to the target, the dropped library gone (it was the LAST element, so
+           the element before it loses its comma), the absolute path inside the home made relative, and
+           everything else - the git object, the package, the description - as it was. Proven by parsing
+           the result with the same reader the program uses. */
+        { Published = True }
+        Procedure CopyPlan_JsonCopySwsRetargetsDropsAndRepoints
+            Handle ho
+            String sSws sRoot sCopy sJoined
+            String[] asDrop asOut
+            tCopyItem[] aItems
+            tSwsFile Sws
+            Integer i iMax
+            Boolean bOk bDfLine
+
+            Get _BuildJsonFixture to sSws
+            Get _CopyTestRoot to sRoot
+            Get Create (RefClass(cWorkspaceCopyPlan)) to ho
+            Get BuildCopyPlan of ho sSws to aItems
+            Move "Libraries/Beta/BetaLibrary26.0.sws" to asDrop[0]
+            Get JsonSwsLinesForCopy of ho sSws "27.0" asDrop aItems to asOut
+            Send Assert (SizeOfArray(asOut) > 0) "no .sws text came back"
+            Move (SizeOfArray(asOut) - 1) to iMax
+            For i from 0 to iMax
+                Move (sJoined + asOut[i] + "|") to sJoined
+                If (Trim(asOut[i]) = '"df": 27.0,') ;
+                    Move True to bDfLine
+            Loop
+            Send Assert bDfLine ("df was not set to 27.0: " + sJoined)
+            Send Assert (Pos("BetaLibrary", sJoined) = 0) "the dropped library is still there"
+            Send Assert (Pos("a {brace} and [bracket] in a string", sJoined) > 0) "the description changed"
+            Move (sRoot + "Copy\") to sCopy
+            Move (rfDirectoryCreateEx(sCopy, False)) to bOk
+            Get rfWriteEncodedFileFromStringArray (&asOut) (sCopy + "Json.sws") C_NewLine False to bOk
+            Move (rfReadSwsJsonFile(sCopy + "Json.sws")) to Sws
+            Send Assert (Sws.sDfVersion <> "") ("the copy's .sws does not parse: " + sJoined)
+            Send AssertIAreEqual 3 (SizeOfArray(Sws.aDependencies)) "Alpha, the package and the git object stay"
+            If (SizeOfArray(Sws.aDependencies) = 3) Begin
+                Send AssertSAreEqual "Libraries/Alpha/AlphaLibrary26.0.sws" Sws.aDependencies[0].sPath
+                Send Assert Sws.aDependencies[2].bIsObject "the git object dependency"
+            End
+            Send AssertIAreEqual 2 (SizeOfArray(Sws.Paths.asAppSrc))
+            If (SizeOfArray(Sws.Paths.asAppSrc) = 2) Begin
+                Send AssertSAreEqual "AppSrc" Sws.Paths.asAppSrc[0] "the absolute path inside the home is made relative"
+                Send AssertSAreEqual "AppSrc2" Sws.Paths.asAppSrc[1]
+            End
+            // The original is untouched.
+            Move (rfReadSwsJsonFile(sSws)) to Sws
+            Send AssertIAreEqual 4 (SizeOfArray(Sws.aDependencies)) "the original keeps all four"
+            Send Destroy of ho
+            Send _RemoveFixture
+        End_Procedure
+
+        // No top-level "df" (a "df" inside a nested object does not count): nothing is written, rather
+        // than a .sws that names no version.
+        { Published = True }
+        Procedure CopyPlan_JsonCopySwsNeedsATopLevelDf
+            Handle ho
+            String sRoot sSws
+            String[] asSws asDrop asOut
+            tCopyItem[] aItems
+            Boolean bOk
+
+            Get _CopyTestRoot to sRoot
+            Move (rfDirectoryCreateEx(sRoot, False)) to bOk
+            Move '{'                          to asSws[0]
+            Move '    "package": {'           to asSws[1]
+            Move '        "df": 26.0'         to asSws[2]
+            Move '    },'                     to asSws[3]
+            Move '    "projects": [ "A.src" ]' to asSws[4]
+            Move '}'                          to asSws[5]
+            Move (sRoot + "NoDf.sws") to sSws
+            Send _WriteLines asSws sSws
+            Get Create (RefClass(cWorkspaceCopyPlan)) to ho
+            Get JsonSwsLinesForCopy of ho sSws "27.0" asDrop aItems to asOut
+            Send AssertIAreEqual 0 (SizeOfArray(asOut))
+            Send Destroy of ho
+            Send _RemoveFixture
+        End_Procedure
+
+        // Braces and brackets inside a string literal - escaped quotes included - are not nesting.
+        { Published = True }
+        Procedure CopyPlan_JsonNestingIgnoresStrings
+            Handle ho
+            Get Create (RefClass(cWorkspaceCopyPlan)) to ho
+            Send AssertIAreEqual 1 (_JsonNestingDelta(ho, '"a{": {', "{", "}"))
+            Send AssertIAreEqual -1 (_JsonNestingDelta(ho, '}, "x\"}"', "{", "}"))
+            Send AssertIAreEqual 0 (_JsonNestingDelta(ho, '"dependencies": [],', "[", "]"))
+            Send AssertIAreEqual 1 (_JsonNestingDelta(ho, '"dependencies": [', "[", "]"))
+            Send Destroy of ho
+        End_Procedure
+
+        // A JSON workspace's home is the .sws's own folder - there is no .ws to take Home= from.
+        { Published = True }
+        Procedure CopyPlan_JsonHomeIsTheSwsFolder
+            Handle ho
+            String sSws sRoot sHome
+            Get _BuildJsonFixture to sSws
+            Get _CopyTestRoot to sRoot
+            Get Create (RefClass(cWorkspaceCopyPlan)) to ho
+            Get CopyHomeOf of ho sSws to sHome
+            Send AssertSAreEqual (Lowercase(Left(sRoot, Length(sRoot) - 1))) (Lowercase(sHome))
+            Send Destroy of ho
+            Send _RemoveFixture
+        End_Procedure
+
     End_Object
