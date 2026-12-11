@@ -4,29 +4,16 @@
 // (pbTestGroupOnRequest): UnitTests64.exe --group database runs them alone, --include-group database
 // runs them with all the others, and a plain run leaves them out (Nils 2026-12-11).
 //
-// They never touch the real Data folder. SetupOneTime makes a fresh copy of it under the temp folder,
-// closes every open table, points the filelist, the data path and the workspace's psDataPath at the
-// copy and opens the same tables again - so a DD object, an Open and a JSON file written beside the
-// tables all land in the copy. TearDownOneTime puts everything back. Each fixture gets its own fresh
-// copy (the files of the Data folder, not its Backup subfolder - under a second), so one fixture never
-// sees another's records.
+// They never touch the real Data folder: a run that asks for the group runs as a program started from a copy
+// home whose Config.ws names a copy of the Data folder (UnitTestDataCopy.pkg) - so every road to the data, an
+// application object a test builds included, leads to the copy. This class switches nothing; SetupOneTime only
+// checks that the run IS in that copy - the filelist, DF_OPEN_PATH and the workspace's psDataPath - and otherwise
+// ends the run at once with the reason and exit code -1, before any of its tests has run.
 //
-// If the switch fails, no test of the group runs: the run ends at once with the reason and exit code
-// -1, the tables still closed - nothing has touched the real ones. (Left running with closed tables,
-// the program ended by itself at the next table access, with exit code 0 and no results file - which
-// a build script reads as a pass. Measured 2026-12-11.)
-//
-// DFRefactor's tables are all DataFlex embedded tables, which a folder copy copies completely. A
-// table on an SQL server (a driver root name such as MSSQLDRV:...) would not be copied - the switch
-// refuses such a filelist rather than test against the server.
+// All the fixtures of a run share the one copy, so a test must not count on records another fixture left - each
+// test makes the rows it reads, under names of its own.
 Use DFUnit\Fixturing\Fixture.pkg
-Use vWin32fh.pkg          // vFolderFormat, vGetTempPath, vFilePathExists
-Use RefactorFileIO.pkg    // rfFileSearch, rfRemoveFolderTree, rfDirectoryCreateEx
-
-// The copy is made file by file with CopyFileW, not with vCopyFile: that goes through the Windows shell
-// (SHFileOperation), and after it the windowless test program never ended - it sat idle after the last
-// test, before the results were written (measured 2026-12-11).
-External_Function DatabaseTestCopyFileW "CopyFileW" Kernel32.dll Pointer pExisting Pointer pNew Integer bFailIfExists Returns Integer
+Use UnitTestDataCopy.pkg
 
 Class cDatabaseTestFixture is a cTestFixture
 
@@ -34,253 +21,80 @@ Class cDatabaseTestFixture is a cTestFixture
         Forward Send Construct_Object
         Set psTestGroup to "database"
         Set pbTestGroupOnRequest to True
-
-        // The folder the copy is made in, under the temp folder.
-        Property String psDataCopyFolder ""
-        // Why the switch to the copy failed; "" = the tests run on the copy.
-        Property String psDataCopyProblem ""
-        Property Boolean Private_pbOnDataCopy False
-        Property String Private_psRealOpenPath ""
-        Property String Private_psRealFilelist ""
-        Property String Private_psRealDataPath ""
-        Property Integer[] Private_paiOpenTables
-        // Per open table, as SetupOneTime found it: its alias mode (DF_FILE_ALIAS - the DD files set
-        // master/alias on tables that share a file, Functions and FunctionsA) and the record in its
-        // buffer. A reopen loses both; without them a later test looped forever (2026-12-11).
-        Property Integer[] Private_paiAliasModes
-        Property RowID[] Private_parRecords
     End_Procedure
 
-    // The numbers of the tables that are open now.
-    Function OpenTableNumbers Returns Integer[]
-        Integer[] aiTables
-        Integer iTable
-        Move 0 to iTable
-        Repeat
-            Get_Attribute DF_FILE_NEXT_OPENED of iTable to iTable
-            If (iTable > 0) Begin
-                Move iTable to aiTables[SizeOfArray(aiTables)]
-            End
-        Until (iTable = 0)
-        Function_Return aiTables
+    // The folder of the copy of the data this run uses, with a trailing "\"; "" = the run is not in a copy.
+    Function psDataCopyFolder Returns String
+        Function_Return gsUnitTestDataCopyFolder
     End_Function
 
-    // The first table in the current filelist whose root name is not a bare name in the data folder,
-    // "" = none: a driver prefix (MSSQLDRV:Customer - a table on a database server, which a folder copy
-    // cannot hold) or a folder ("C:\Data\Customer", "..\Data\Customer" - a file outside the copy).
-    // With every root name bare, the only folder a table can open from is DF_OPEN_PATH.
-    Function NotBareTableRootName Returns String
-        Integer iTable
-        String sRoot
-        Move 0 to iTable
-        Repeat
-            Get_Attribute DF_FILE_NEXT_USED of iTable to iTable
-            If (iTable > 0) Begin
-                Get_Attribute DF_FILE_ROOT_NAME of iTable to sRoot
-                If ((Pos(":", sRoot) > 0) or (Pos("\", sRoot) > 0) or (Pos("/", sRoot) > 0)) Begin
-                    Function_Return sRoot
-                End
-            End
-        Until (iTable = 0)
-        Function_Return ""
+    // The real data folder - where the copy came from - with a trailing "\"; "" = the run is not in a copy.
+    Function RealDataFolder Returns String
+        Function_Return gsUnitTestRealDataFolder
     End_Function
 
-    // The folder part of a file path, with a trailing "\".
-    Function FolderOfPath String sPath Returns String
-        Integer iSlash
-        Move (RightPos("\", sPath)) to iSlash
-        If (iSlash = 0) Begin
+    // The first folder of a ';'-separated path list, with a trailing "\".
+    Function FirstPathFolder String sPaths Returns String
+        String[] asFolders
+        Move (StrSplitToArray(sPaths, ";")) to asFolders
+        If (SizeOfArray(asFolders) = 0) Begin
             Function_Return ""
         End
-        Function_Return (Left(sPath, iSlash))
+        Function_Return (vFolderFormat(Trim(asFolders[0])))
     End_Function
 
-    // Copies the files of sFromFolder (not its subfolders) into sToFolder. Both end in "\".
-    // Returns "" or what went wrong.
-    Function CopyFolderFiles String sFromFolder String sToFolder Returns String
-        tRFSearchResult[] aFiles
-        Integer iIndex iOk
-        WString wFrom wTo
-        Move (rfFileSearch(sFromFolder + "*", DIRMODE_FILES_ONLY, False)) to aFiles
-        If (SizeOfArray(aFiles) = 0) Begin
-            Function_Return ("No files in " + sFromFolder)
-        End
-        For iIndex from 0 to (SizeOfArray(aFiles) - 1)
-            Move (sFromFolder + aFiles[iIndex].sFilename) to wFrom
-            Move (sToFolder + aFiles[iIndex].sFilename) to wTo
-            Move (DatabaseTestCopyFileW(AddressOf(wFrom), AddressOf(wTo), 0)) to iOk
-            If (iOk = 0) Begin
-                Function_Return ("Could not copy " + aFiles[iIndex].sFilename + " to " + sToFolder)
+    // Whether a ';'-separated path list names the folder sFolder (a trailing "\" or not).
+    Function PathsHoldFolder String sPaths String sFolder Returns Boolean
+        String[] asFolders
+        Integer iIndex
+        Move (StrSplitToArray(sPaths, ";")) to asFolders
+        For iIndex from 0 to (SizeOfArray(asFolders) - 1)
+            If (Lowercase(vFolderFormat(Trim(asFolders[iIndex]))) = Lowercase(vFolderFormat(sFolder))) Begin
+                Function_Return True
             End
         Loop
-        Function_Return ""
+        Function_Return False
     End_Function
 
-    // The real data folder - where the copy came from - with a trailing "\". "" before SetupOneTime.
-    Function RealDataFolder Returns String
-        Function_Return (FolderOfPath(Self, Private_psRealFilelist(Self)))
-    End_Function
-
-    // Notes the alias mode and the current record of each table in aiTables.
-    Procedure NoteTableStates Integer[] aiTables
-        Integer[] aiModes
-        RowID[] arRecords
-        Integer iIndex iMode iStatus
-        For iIndex from 0 to (SizeOfArray(aiTables) - 1)
-            Get_Attribute DF_FILE_ALIAS of aiTables[iIndex] to iMode
-            Move iMode to aiModes[iIndex]
-            Get_Attribute DF_FILE_STATUS of aiTables[iIndex] to iStatus
-            If (iStatus = DF_FILE_ACTIVE) Begin
-                Move (GetRowID(aiTables[iIndex])) to arRecords[iIndex]
-            End
-            Else Begin
-                Move (NullRowID()) to arRecords[iIndex]
-            End
-        Loop
-        Set Private_paiAliasModes to aiModes
-        Set Private_parRecords to arRecords
-    End_Procedure
-
-    // Opens the tables in aiTables, from whatever filelist and data path are set now, and gives each
-    // the alias mode and the record NoteTableStates noted. Masters before aliases: an alias needs its
-    // master set first.
-    Procedure OpenTables Integer[] aiTables
-        Integer[] aiModes
-        RowID[] arRecords
-        Integer iIndex iTable
-        Boolean bFound
-        Get Private_paiAliasModes to aiModes
-        Get Private_parRecords to arRecords
-        For iIndex from 0 to (SizeOfArray(aiTables) - 1)
-            Move aiTables[iIndex] to iTable
-            Open iTable
-        Loop
-        For iIndex from 0 to (SizeOfArray(aiTables) - 1)
-            If (aiModes[iIndex] = DF_FILE_IS_MASTER) Begin
-                Set_Attribute DF_FILE_ALIAS of aiTables[iIndex] to DF_FILE_IS_MASTER
-            End
-        Loop
-        For iIndex from 0 to (SizeOfArray(aiTables) - 1)
-            If (aiModes[iIndex] = DF_FILE_IS_ALIAS) Begin
-                Set_Attribute DF_FILE_ALIAS of aiTables[iIndex] to DF_FILE_IS_ALIAS
-            End
-        Loop
-        For iIndex from 0 to (SizeOfArray(aiTables) - 1)
-            If (IsNullRowID(arRecords[iIndex]) = False) Begin
-                Move (FindByRowID(aiTables[iIndex], arRecords[iIndex])) to bFound
-            End
-        Loop
-    End_Procedure
-
-    // Copy the real data folder and switch every table to the copy (see the top of this file).
-    Procedure UseDataCopy
-        String sFilelist sRealFolder sCopy sRoot
-        String sOpenPath sDataPath
-        Integer[] aiTables
-        String sCopyProblem
-        Boolean bOk
+    // Why this run is not safely in the copy; "" = it is.
+    Function DataCopyProblem Returns String
+        String sCopy sReal sOpenPath sFilelist sDataPath
         Handle hoWorkspace
-
-        Set psDataCopyProblem to ""
+        Get psDataCopyFolder to sCopy
+        Get RealDataFolder to sReal
+        If ((sCopy = "") or (sReal = "")) Begin
+            Function_Return "The run was not started in a copy of the data - start it with --group database or --include-group database."
+        End
         Get_Attribute DF_FILELIST_NAME to sFilelist
+        If (Lowercase(sFilelist) <> Lowercase(sCopy + "Filelist.cfg")) Begin
+            Function_Return ("The filelist is not the copy's: " + sFilelist)
+        End
         Get_Attribute DF_OPEN_PATH to sOpenPath
-        Get FolderOfPath sFilelist to sRealFolder
-        Move (vFolderFormat(vGetTempPath(Desktop)) + "DFRefactorUnitTestData\") to sCopy
-        Set psDataCopyFolder to sCopy
-        If (sRealFolder = "") Begin
-            Set psDataCopyProblem to ("The filelist has no folder: " + sFilelist)
-            Procedure_Return
+        If ((Lowercase(FirstPathFolder(Self, sOpenPath)) <> Lowercase(sCopy)) or (PathsHoldFolder(Self, sOpenPath, sReal))) Begin
+            Function_Return ("DF_OPEN_PATH does not start with the copy, or names the real data folder: " + sOpenPath)
         End
-        If (Lowercase(sRealFolder) = Lowercase(sCopy)) Begin
-            Set psDataCopyProblem to "The tables are already the copy - the real data folder could not be told apart."
-            Procedure_Return
-        End
-        Get NotBareTableRootName to sRoot
-        If (sRoot <> "") Begin
-            Set psDataCopyProblem to ("A table's root name is not a bare name in the data folder (" + sRoot + "): a server table or a file elsewhere, which a folder copy does not hold.")
-            Procedure_Return
-        End
-
-        Get OpenTableNumbers to aiTables
-        Set Private_paiOpenTables to aiTables
-        Send NoteTableStates aiTables
-        Set Private_psRealOpenPath to sOpenPath
-        Set Private_psRealFilelist to sFilelist
         Move (phoWorkspace(ghoApplication)) to hoWorkspace
         If (hoWorkspace <> 0) Begin
             Get psDataPath of hoWorkspace to sDataPath
+            If ((Lowercase(FirstPathFolder(Self, sDataPath)) <> Lowercase(sCopy)) or (PathsHoldFolder(Self, sDataPath, sReal))) Begin
+                Function_Return ("The workspace's psDataPath does not start with the copy, or names the real data folder: " + sDataPath)
+            End
         End
-        Set Private_psRealDataPath to sDataPath
-        Set Private_pbOnDataCopy to True
-
-        // From here on nothing may reach the real tables: close them first, point at the copy folder
-        // next (empty if the copy fails), and only then copy.
-        Close DF_ALL
-        Move (rfRemoveFolderTree(sCopy)) to bOk
-        Move (rfDirectoryCreateEx(sCopy, False)) to bOk
-        Set_Attribute DF_OPEN_PATH to sCopy
-        If (hoWorkspace <> 0) Begin
-            Set psDataPath of hoWorkspace to sCopy
-        End
-        Get CopyFolderFiles sRealFolder sCopy to sCopyProblem
-        If (sCopyProblem <> "") Begin
-            Set psDataCopyProblem to sCopyProblem
-            Procedure_Return
-        End
-        If (vFilePathExists(sCopy + "Filelist.cfg") = False) Begin
-            Set psDataCopyProblem to ("The copy has no Filelist.cfg: " + sCopy)
-            Procedure_Return
-        End
-        // The copy's own filelist. Its root names were checked above to be bare names, and DF_OPEN_PATH
-        // is the copy folder alone, so every table opens from the copy. (DF_FILE_PHYSICAL_NAME cannot
-        // prove it afterwards: it gives the bare name too, "sysfile".) The check runs again on the
-        // copy's filelist, in case the file on disk differs from the one that was loaded.
-        Set_Attribute DF_FILELIST_NAME to (sCopy + "Filelist.cfg")
-        Get NotBareTableRootName to sRoot
-        If (sRoot <> "") Begin
-            Set psDataCopyProblem to ("The copy's filelist has a root name that is not a bare name: " + sRoot)
-            Procedure_Return
-        End
-        Send OpenTables aiTables
-    End_Procedure
-
-    // Back to the real tables, as SetupOneTime found them.
-    Procedure UseRealData
-        Handle hoWorkspace
-        Boolean bOk
-        If (Private_pbOnDataCopy(Self) = False) Begin
-            Procedure_Return
-        End
-        Close DF_ALL
-        Set_Attribute DF_OPEN_PATH to (Private_psRealOpenPath(Self))
-        Set_Attribute DF_FILELIST_NAME to (Private_psRealFilelist(Self))
-        Move (phoWorkspace(ghoApplication)) to hoWorkspace
-        If (hoWorkspace <> 0) Begin
-            Set psDataPath of hoWorkspace to (Private_psRealDataPath(Self))
-        End
-        Send OpenTables (Private_paiOpenTables(Self))
-        Set Private_pbOnDataCopy to False
-        Move (rfRemoveFolderTree(psDataCopyFolder(Self))) to bOk
-    End_Procedure
+        Function_Return ""
+    End_Function
 
     Procedure SetupOneTime
         String sProblem
         Forward Send SetupOneTime
-        Send UseDataCopy
-        Get psDataCopyProblem to sProblem
+        Get DataCopyProblem to sProblem
         If (sProblem <> "") Begin
-            Move ("The database tests (" + Name(Self) + ") could not get a copy of the data, so the run stops here - no test has touched the real tables. " + sProblem) to sProblem
+            Move ("The database tests (" + Name(Self) + ") are not in a copy of the data, so the run stops here - none of them has run. " + sProblem) to sProblem
             Send DFUnit_ConsoleWriteLn sProblem
             If (UnitTestsInConsoleMode() = False) Begin
                 Send Stop_Box sProblem "Database tests"
             End
             Send DFUnit_ConsoleExit -1
         End
-    End_Procedure
-
-    Procedure TearDownOneTime
-        Send UseRealData
-        Forward Send TearDownOneTime
     End_Procedure
 
 End_Class

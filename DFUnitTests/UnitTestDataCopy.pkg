@@ -1,0 +1,394 @@
+// UnitTestDataCopy - a database-group run works in a copy of the Data folder, in a program started from a copy
+// of the Programs folder.
+//
+// The database tests (cDatabaseTestFixture, DFUnit test group "database") read and write tables, so they must
+// never reach the real Data folder. Switching the filelist and DF_OPEN_PATH to a copy inside the running program
+// is NOT enough: every application object a test builds (a stand-in cRefactorApplication - 186 places in the
+// tests) opens Config.ws again as it is constructed, and that points the filelist and DF_OPEN_PATH straight back
+// at the real Data. The first version of the database tests did that switch, and its FolderSelHea tests wrote
+// index entries into the real FolderSelHea/FolderSelDtl .k files - the real indexes had to be rebuilt
+// (2026-12-11). An application always reads the Config.ws beside its .exe, so the copy has to be there.
+//
+// So UnitTests.src sends UseUnitTestDataCopy right after the application object, before the program opens any
+// table. When the command line asks for the database group (--group or --include-group with "database" in its
+// list), it builds %TEMP%\DFRUnitData\:
+//     Data\       the files of the real Data folder (not its Backup subfolder)
+//     Programs\   this .exe, the DUF updater, the DLLs and the other small files of the Programs folder, and a
+//                 Config.ws that is the real one with Home = the real home (so the sources, bitmaps and help
+//                 are the real ones) and DataPath / FileList = the copy
+// and runs the .exe from there with the same command line, waits for it, and ends with its exit code. That
+// program finds itself in the copy (UseUnitTestDataCopy again, at the same place) and runs the tests; nothing in
+// it can name the real Data folder. Any other run keeps the real Data folder, as before.
+//
+// If the copy cannot be made, the run ends at once with the reason and exit code -1, before any table is open.
+// The copy is removed when the run ends, and at the start of every run in case one was left behind.
+//
+// DFRefactor's tables are all DataFlex embedded tables, which a folder copy copies completely. A table on an SQL
+// server (a driver root name such as MSSQLDRV:...) would not be copied - the copy refuses such a filelist.
+Use vWin32fh.pkg          // vFolderFormat, vGetTempPath, vFilePathExists
+Use RefactorFileIO.pkg    // rfFileSearch, rfRemoveFolderTree, rfDirectoryCreateEx
+
+// File by file with CopyFileW, not vCopyFile: that goes through the Windows shell (SHFileOperation), and after it
+// the windowless test program never ended (measured 2026-12-11).
+External_Function UnitTestDataCopyFileW "CopyFileW" Kernel32.dll Pointer pExisting Pointer pNew Integer bFailIfExists Returns Integer
+External_Function UnitTestCreateProcessW "CreateProcessW" Kernel32.dll Pointer pApplication Pointer pCommandLine Pointer pProcessAttributes Pointer pThreadAttributes Integer bInheritHandles Integer iCreationFlags Pointer pEnvironment Pointer pCurrentDirectory Pointer pStartupInfo Pointer pProcessInformation Returns Integer
+External_Function UnitTestWaitForSingleObject "WaitForSingleObject" Kernel32.dll Pointer hHandle Integer iMilliseconds Returns Integer
+External_Function UnitTestGetExitCodeProcess "GetExitCodeProcess" Kernel32.dll Pointer hProcess Pointer pExitCode Returns Integer
+External_Function UnitTestCloseHandle "CloseHandle" Kernel32.dll Pointer hHandle Returns Integer
+
+// STARTUPINFOW and PROCESS_INFORMATION as x64 lays them out. A DataFlex struct is packed (no padding), so the
+// padding Windows puts before each 8-byte member is written out here (iPad...). 104 and 24 bytes.
+Struct tUnitTestStartupInfo
+    DWord cb
+    DWord iPad1
+    Pointer lpReserved
+    Pointer lpDesktop
+    Pointer lpTitle
+    DWord dwX
+    DWord dwY
+    DWord dwXSize
+    DWord dwYSize
+    DWord dwXCountChars
+    DWord dwYCountChars
+    DWord dwFillAttribute
+    DWord dwFlags
+    UShort wShowWindow
+    UShort cbReserved2
+    DWord iPad2
+    Pointer lpReserved2
+    Pointer hStdInput
+    Pointer hStdOutput
+    Pointer hStdError
+End_Struct
+
+Struct tUnitTestProcessInfo
+    Pointer hProcess
+    Pointer hThread
+    DWord dwProcessId
+    DWord dwThreadId
+End_Struct
+
+// The folder of the copy of the data this run uses, with a trailing "\"; "" = this run uses the real Data folder.
+Global_Variable String gsUnitTestDataCopyFolder
+// The real data folder the copy came from, with a trailing "\"; "" when there is no copy.
+Global_Variable String gsUnitTestRealDataFolder
+Move "" to gsUnitTestDataCopyFolder
+Move "" to gsUnitTestRealDataFolder
+
+// Where the copy is made. Short on purpose: the filelist's full path must stay short (a path of over 80
+// characters came back cut off from DF_FILELIST_NAME, 2026-12-11).
+Function UnitTestCopyHome Global Returns String
+    Function_Return (vFolderFormat(vGetTempPath(Desktop)) + "DFRUnitData\")
+End_Function
+
+// Whether the command line asks for the database group: --group or --include-group, followed by a ';'-separated
+// list that holds "database". The same arguments DFUnit's ParseEnvironmentFromCommandLine reads.
+Function UnitTestsAskForDatabaseGroup Global Returns Boolean
+    Handle hoCommandLine
+    Integer iArgCount iIndex iName
+    String sArgument
+    String[] asNames
+    Get phoCommandLine of ghoApplication to hoCommandLine
+    Get CountOfArgs of hoCommandLine to iArgCount
+    For iIndex from 1 to (iArgCount - 1)
+        Move (Argument(hoCommandLine, iIndex)) to sArgument
+        If (sArgument = "--group" or sArgument = "--include-group") Begin
+            Move (StrSplitToArray(Argument(hoCommandLine, iIndex + 1), ";")) to asNames
+            For iName from 0 to (SizeOfArray(asNames) - 1)
+                If (Lowercase(Trim(asNames[iName])) = "database") Begin
+                    Function_Return True
+                End
+            Loop
+        End
+    Loop
+    Function_Return False
+End_Function
+
+// This program's command line again: every argument, each in double quotes.
+Function UnitTestCommandLineArguments Global Returns String
+    Handle hoCommandLine
+    Integer iArgCount iIndex
+    String sArguments
+    Get phoCommandLine of ghoApplication to hoCommandLine
+    Get CountOfArgs of hoCommandLine to iArgCount
+    For iIndex from 1 to iArgCount
+        Move (sArguments + ' "' + Argument(hoCommandLine, iIndex) + '"') to sArguments
+    Loop
+    Function_Return sArguments
+End_Function
+
+// The first table in the current filelist whose root name is not a bare name in the data folder, "" = none: a
+// driver prefix (MSSQLDRV:Customer - a table on a database server) or a folder ("C:\Data\Customer",
+// "..\Data\Customer" - a file outside the copy). With every root name bare, a table opens from the data path.
+Function UnitTestRootNameNotBare Global Returns String
+    Integer iTable
+    String sRoot
+    Move 0 to iTable
+    Repeat
+        Get_Attribute DF_FILE_NEXT_USED of iTable to iTable
+        If (iTable > 0) Begin
+            Get_Attribute DF_FILE_ROOT_NAME of iTable to sRoot
+            If ((Pos(":", sRoot) > 0) or (Pos("\", sRoot) > 0) or (Pos("/", sRoot) > 0)) Begin
+                Function_Return sRoot
+            End
+        End
+    Until (iTable = 0)
+    Function_Return ""
+End_Function
+
+// "" = no table is open yet; else why that is a problem.
+Function UnitTestNoTableOpen Global Returns String
+    Integer iTable
+    Get_Attribute DF_FILE_NEXT_OPENED of 0 to iTable
+    If (iTable <> 0) Begin
+        Function_Return ("A table is already open (number " + String(iTable) + "). UseUnitTestDataCopy must run before the program opens any table.")
+    End
+    Function_Return ""
+End_Function
+
+// sPath in the long-path form "\\?\C:\...", which the wide Windows file functions take past 260 characters. Only a
+// full path with a drive letter; anything else comes back as it is.
+Function UnitTestLongPath Global String sPath Returns String
+    If ((Mid(sPath, 2, 2) = ":\") and (Left(sPath, 4) <> "\\?\")) Begin
+        Function_Return ("\\?\" + sPath)
+    End
+    Function_Return sPath
+End_Function
+
+// Copies one file. "" or what went wrong.
+Function UnitTestCopyFile Global String sFrom String sTo Returns String
+    WString wFrom wTo
+    Integer iOk
+    // The long-path form: some files beside the tables have names so long that the copy's path is over 260
+    // characters - a plain path then fails (DeepScanCache-*.json, 2026-12-11).
+    Move (UnitTestLongPath(sFrom)) to wFrom
+    Move (UnitTestLongPath(sTo)) to wTo
+    Move (UnitTestDataCopyFileW(AddressOf(wFrom), AddressOf(wTo), 0)) to iOk
+    If (iOk = 0) Begin
+        Function_Return ("Could not copy " + sFrom + " to " + sTo)
+    End
+    Function_Return ""
+End_Function
+
+// Copies the files of sFromFolder (not its subfolders) into sToFolder, both ending in "\" - all of them, or with
+// bProgramFiles only those a test program run needs: no .exe, .dbg or Config.ws (the caller copies its own).
+// "" or what went wrong.
+Function UnitTestCopyFolderFiles Global String sFromFolder String sToFolder Boolean bProgramFiles Returns String
+    tRFSearchResult[] aFiles
+    Integer iIndex
+    String sName sExtension sProblem
+    Move (rfFileSearch(sFromFolder + "*", DIRMODE_FILES_ONLY, False)) to aFiles
+    If (SizeOfArray(aFiles) = 0) Begin
+        Function_Return ("No files in " + sFromFolder)
+    End
+    For iIndex from 0 to (SizeOfArray(aFiles) - 1)
+        Move aFiles[iIndex].sFilename to sName
+        Move "" to sExtension
+        If (RightPos(".", sName) > 0) Begin
+            Move (Lowercase(Mid(sName, Length(sName), RightPos(".", sName) + 1))) to sExtension
+        End
+        If ((bProgramFiles = False) or ((sExtension <> "exe") and (sExtension <> "dbg") and (Lowercase(sName) <> "config.ws"))) Begin
+            Get UnitTestCopyFile (sFromFolder + sName) (sToFolder + sName) to sProblem
+            If (sProblem <> "") Begin
+                Function_Return sProblem
+            End
+        End
+    Loop
+    Function_Return ""
+End_Function
+
+// Writes the copy's Config.ws: the lines of the real one, with Home the real home (a full path) and DataPath and
+// FileList the copy. "" or what went wrong.
+Function UnitTestWriteCopyConfig Global String sRealConfig String sCopyConfig String sRealHome String sCopyData Returns String
+    Integer iIn iOut
+    String sLine sKey
+    Boolean bSeqEof
+    If (vFilePathExists(sRealConfig) = False) Begin
+        Function_Return ("No Config.ws beside the program: " + sRealConfig)
+    End
+    Get Seq_New_Channel to iIn
+    Get Seq_New_Channel to iOut
+    Direct_Input channel iIn sRealConfig
+    Direct_Output channel iOut sCopyConfig
+    Repeat
+        Readln channel iIn sLine
+        Move (SeqEof) to bSeqEof
+        If ((bSeqEof = False) or (sLine <> "")) Begin
+            Move (Lowercase(Trim(Left(sLine, Pos("=", sLine) - 1)))) to sKey
+            Case Begin
+                Case (sKey = "home")
+                    Move ("Home=" + sRealHome) to sLine
+                    Case Break
+                Case (sKey = "datapath")
+                    Move ("DataPath=" + sCopyData) to sLine
+                    Case Break
+                Case (sKey = "filelist")
+                    Move ("FileList=" + sCopyData + "Filelist.cfg") to sLine
+                    Case Break
+            Case End
+            Writeln channel iOut sLine
+        End
+    Until (bSeqEof)
+    Close_Input channel iIn
+    Close_Output channel iOut
+    Send Seq_Release_Channel iIn
+    Send Seq_Release_Channel iOut
+    Function_Return ""
+End_Function
+
+// Builds the copy home (see the top of this file). "" or what went wrong.
+Function UnitTestMakeCopyHome Global Returns String
+    String sFilelist sRealData sCopyHome sCopyData sCopyPrograms sProgramFolder sExe sDufUpdater sRealHome sProblem sRoot
+    Integer iSlash iCh
+    Boolean bOk
+
+    Get_Attribute DF_FILELIST_NAME to sFilelist
+    Move (RightPos("\", sFilelist)) to iSlash
+    If (iSlash = 0) Begin
+        Function_Return ("The filelist has no folder: " + sFilelist)
+    End
+    Move (Left(sFilelist, iSlash)) to sRealData
+    Get UnitTestRootNameNotBare to sRoot
+    If (sRoot <> "") Begin
+        Function_Return ("A table's root name is not a bare name in the data folder (" + sRoot + "): a server table or a file elsewhere, which a folder copy does not hold.")
+    End
+    Get UnitTestCopyHome to sCopyHome
+    Move (sCopyHome + "Data\") to sCopyData
+    Move (sCopyHome + "Programs\") to sCopyPrograms
+    Move (vFolderFormat(psHome(phoWorkspace(ghoApplication)))) to sRealHome
+    Move (vFolderFormat(GetApplicationPath(ghoApplication))) to sProgramFolder
+    Move (GetApplicationFileName(ghoApplication)) to sExe
+
+    Move (rfDirectoryCreateEx(sCopyData, False)) to bOk
+    Move (rfDirectoryCreateEx(sCopyPrograms, False)) to bOk
+    Get UnitTestCopyFolderFiles sRealData sCopyData False to sProblem
+    If (sProblem <> "") Begin
+        Function_Return sProblem
+    End
+    If (vFilePathExists(sCopyData + "Filelist.cfg") = False) Begin
+        Function_Return ("The copy has no Filelist.cfg: " + sCopyData)
+    End
+    Get UnitTestCopyFolderFiles sProgramFolder sCopyPrograms True to sProblem
+    If (sProblem <> "") Begin
+        Function_Return sProblem
+    End
+    Get UnitTestCopyFile sExe (sCopyPrograms + ExtractFileName(sExe)) to sProblem
+    If (sProblem <> "") Begin
+        Function_Return sProblem
+    End
+    // The DUF updater, which the test program runs when the database is older than the code.
+    Move (sProgramFolder + "DUFUpdateProgram64.exe") to sDufUpdater
+    If (vFilePathExists(sDufUpdater)) Begin
+        Get UnitTestCopyFile sDufUpdater (sCopyPrograms + "DUFUpdateProgram64.exe") to sProblem
+        If (sProblem <> "") Begin
+            Function_Return sProblem
+        End
+    End
+    Get UnitTestWriteCopyConfig (sProgramFolder + "Config.ws") (sCopyPrograms + "Config.ws") sRealHome sCopyData to sProblem
+    If (sProblem <> "") Begin
+        Function_Return sProblem
+    End
+    // For the program in the copy: where the copy came from.
+    Get Seq_New_Channel to iCh
+    Direct_Output channel iCh (sCopyHome + "RealDataFolder.txt")
+    Writeln channel iCh sRealData
+    Close_Output channel iCh
+    Send Seq_Release_Channel iCh
+    Function_Return ""
+End_Function
+
+// Runs sExe with sArguments, in the current folder, and waits for it. Its exit code; -1 if it did not start.
+Function UnitTestRunAndWait Global String sExe String sArguments Boolean bShowWindow Returns Integer
+    tUnitTestStartupInfo StartupInfo
+    tUnitTestProcessInfo ProcessInfo
+    WString wCommandLine
+    DWord dwExitCode
+    Integer iOk iVoid
+
+    Move ('"' + sExe + '"' + sArguments + Character(0)) to wCommandLine
+    Move (SizeOfType(tUnitTestStartupInfo)) to StartupInfo.cb
+    If (bShowWindow = False) Begin
+        Move 1 to StartupInfo.dwFlags     // STARTF_USESHOWWINDOW
+        Move 0 to StartupInfo.wShowWindow // SW_HIDE
+    End
+    Move 0 to ProcessInfo.hProcess
+    Move (UnitTestCreateProcessW(0, AddressOf(wCommandLine), 0, 0, 0, 0, 0, 0, AddressOf(StartupInfo), AddressOf(ProcessInfo))) to iOk
+    If (iOk = 0) Begin
+        Function_Return -1
+    End
+    Move (UnitTestWaitForSingleObject(ProcessInfo.hProcess, -1)) to iVoid   // INFINITE
+    Move 1 to dwExitCode
+    Move (UnitTestGetExitCodeProcess(ProcessInfo.hProcess, AddressOf(dwExitCode))) to iOk
+    Move (UnitTestCloseHandle(ProcessInfo.hThread)) to iVoid
+    Move (UnitTestCloseHandle(ProcessInfo.hProcess)) to iVoid
+    If ((iOk = 0) or (dwExitCode <> 0)) Begin
+        Function_Return -1
+    End
+    Function_Return 0
+End_Function
+
+// In the program started in the copy: the copy's data is what the workspace opened; note it. "" or why not.
+Function UnitTestNoteCopyHome Global Returns String
+    String sCopyData sFilelist sRealData
+    Integer iCh
+    Move (UnitTestCopyHome() + "Data\") to sCopyData
+    Get_Attribute DF_FILELIST_NAME to sFilelist
+    If (Lowercase(sFilelist) <> Lowercase(sCopyData + "Filelist.cfg")) Begin
+        Function_Return ("The program in the copy did not open the copy's filelist: " + sFilelist)
+    End
+    Get Seq_New_Channel to iCh
+    Direct_Input channel iCh (UnitTestCopyHome() + "RealDataFolder.txt")
+    Readln channel iCh sRealData
+    Close_Input channel iCh
+    Send Seq_Release_Channel iCh
+    Move sRealData to gsUnitTestRealDataFolder
+    Move sCopyData to gsUnitTestDataCopyFolder
+    Function_Return ""
+End_Function
+
+// Ends the run because of sProblem: the console line, a message box when there is a window, exit code -1.
+Procedure UnitTestDataCopyFails Global String sProblem Boolean bConsoleMode
+    Move ("The database tests could not get a copy of the data, so the run stops here - no table has been opened. " + sProblem) to sProblem
+    Send DFUnit_ConsoleWriteLn sProblem
+    If (bConsoleMode = False) Begin
+        Send Stop_Box sProblem "Database tests"
+    End
+    Send DFUnit_ConsoleExit -1
+End_Procedure
+
+// See the top of this file. bConsoleMode: the program runs with -c (no message box, no window for the program
+// in the copy).
+Procedure UseUnitTestDataCopy Global Boolean bConsoleMode
+    String sProblem sCopyHome sCopyExe
+    Integer iExitCode
+    Boolean bOk
+
+    Get UnitTestCopyHome to sCopyHome
+    // The program started in the copy.
+    If (Lowercase(vFolderFormat(GetApplicationPath(ghoApplication))) = Lowercase(sCopyHome + "Programs\")) Begin
+        Get UnitTestNoTableOpen to sProblem
+        If (sProblem = "") Begin
+            Get UnitTestNoteCopyHome to sProblem
+        End
+        If (sProblem <> "") Begin
+            Send UnitTestDataCopyFails sProblem bConsoleMode
+        End
+        Procedure_Return
+    End
+
+    Move (rfRemoveFolderTree(sCopyHome)) to bOk
+    If (UnitTestsAskForDatabaseGroup() = False) Begin
+        Procedure_Return
+    End
+    Get UnitTestNoTableOpen to sProblem
+    If (sProblem = "") Begin
+        Get UnitTestMakeCopyHome to sProblem
+    End
+    If (sProblem <> "") Begin
+        Send UnitTestDataCopyFails sProblem bConsoleMode
+    End
+    Move (sCopyHome + "Programs\" + ExtractFileName(GetApplicationFileName(ghoApplication))) to sCopyExe
+    Get UnitTestRunAndWait sCopyExe (UnitTestCommandLineArguments()) (not(bConsoleMode)) to iExitCode
+    Move (rfRemoveFolderTree(sCopyHome)) to bOk
+    Send DFUnit_ConsoleExit iExitCode
+End_Procedure
