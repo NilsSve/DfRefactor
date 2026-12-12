@@ -23,9 +23,11 @@ DataFlex **26.0**, x64 (`64BitSuffix=64`, so a program builds as `<Name>64.exe`)
 run on DF25: RDCFlexTron's hosts are built on DF26's `cBaseLocalControlHost` and the host-level `psCSSClass` (error 98
 at start). So a change to the engine, the function library, `DFRefactor.src` or its views must also compile with
 DataFlex 25 - `"C:\Program Files\DataFlex 25.0\Bin64\DfCompConsole.exe" AppSrc\DFRefactor.src -xDFRefactor25.0.sws`
-(and `UnitTests.src`). Compile a scratch copy or a fresh clone, not the working checkout: DfCompConsole writes the
-same `AppSrc\*.x64.prn` listings as the DF26 build (the Studio then skips its own compile) and bumps `VersionBuild`
-in `DUFUpdateProgram.cfg` (`AutoIncrementBuild=1`). A DF26-only symbol there needs `#IF (!@ > 250)`. Never open `DFRefactor25.0.sws` in the DF26 Studio: it would be rewritten as JSON.
+(and `UnitTests.src`). Compile that DataFlex 25 check from a scratch copy or a fresh clone, not the working checkout:
+DfCompConsole writes the same `AppSrc\*.x64.prn` listings as the DF26 build (the Studio then skips its own compile) and
+bumps `VersionBuild` in `DUFUpdateProgram.cfg` (`AutoIncrementBuild=1`). A DF26-only symbol there needs `#IF (!@ > 250)`. This rule is for the DF25 check only: the DF26
+test program, `UnitTests.src`, compiles into `Programs\` with `df-cli build-file` (the command in
+`DFUnitTests\AGENTS.md`), as DFUnitTestBuilder's step 4 does - its exe, `Config.ws` and results files live there. Never open `DFRefactor25.0.sws` in the DF26 Studio: it would be rewritten as JSON.
 
 ## Programs (Entry Points)
 
