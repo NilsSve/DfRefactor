@@ -1527,7 +1527,7 @@
         String sHomePath sLogFile sFilePath sDecl sHead sLocalRet sSdkRet sName sReceiver sRecType
         String sSdkRow sLocalCls sSdkCls sRecCls sFlag sRest sDll sEntry
         String[] asCode asCat asTmp asNames asDeclWhere asLocal asSdk asEmpty asOtherLogFiles
-        Integer iCh iFile iFileLast i iLast iBar iName iNameLast iTotal iSites iNarrow
+        Integer iCh iFile iFileLast i iLast iBar iName iNameLast iTotal iSites iNarrow iSeen
         Boolean bPanel bCancel bAny
 
         Get psHomeTarget of ghoApplication to sHomePath
@@ -1599,11 +1599,23 @@
                         Get _ExternalFnParamTypes of ghoFuncLib sSdkRow (&asTmp) to sSdkRet
                         Get _ApiTypeClass of ghoFuncLib sLocalRet to sLocalCls
                         Get _ApiTypeClass of ghoFuncLib sSdkRet   to sSdkCls
+                        /* One API, however many files declare it: a second declaration joins the first one's
+                           entry - its place, and its return type when that differs. Pass 2 sweeps every file per
+                           NAME, so until 2026-12-13, when each declaration added the name again, every call site
+                           was listed and counted once per declaration. (sName is in capitals: the head packs it.) */
                         If (sLocalRet <> "" and sSdkRet <> "" and sLocalCls <> sSdkCls) Begin
-                            Move sName                                   to asNames[SizeOfArray(asNames)]
-                            Move (sFilePath + " (ln " + String(i + 1) + ")") to asDeclWhere[SizeOfArray(asDeclWhere)]
-                            Move sLocalRet                               to asLocal[SizeOfArray(asLocal)]
-                            Move sSdkRet                                 to asSdk[SizeOfArray(asSdk)]
+                            Move (SearchArray(sName, asNames)) to iSeen
+                            If (iSeen = -1) Begin
+                                Move sName                                   to asNames[SizeOfArray(asNames)]
+                                Move (sFilePath + " (ln " + String(i + 1) + ")") to asDeclWhere[SizeOfArray(asDeclWhere)]
+                                Move sLocalRet                               to asLocal[SizeOfArray(asLocal)]
+                                Move sSdkRet                                 to asSdk[SizeOfArray(asSdk)]
+                            End
+                            Else Begin
+                                Move (asDeclWhere[iSeen] + ", " + sFilePath + " (ln " + String(i + 1) + ")") to asDeclWhere[iSeen]
+                                If (Pos(("|" + Lowercase(sLocalRet) + "|"), ("|" + Lowercase(Replaces(" / ", asLocal[iSeen], "|")) + "|")) = 0) ;
+                                    Move (asLocal[iSeen] + " / " + sLocalRet) to asLocal[iSeen]
+                            End
                         End
                     End
                 End
