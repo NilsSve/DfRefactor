@@ -260,8 +260,14 @@
             Function_Return 0
         End
 
+        // A blank home stays blank, which the shared-file test below reads as "no home, so nothing is outside
+        // it". vFolderFormat("") is "\", and until 2026-12-13 every declaring file failed to start with that and
+        // was listed as shared.
         Get psHomeTarget of ghoApplication to sHome
-        Move (Lowercase(vFolderFormat(sHome))) to sHome
+        If (Trim(sHome) = "") ;
+            Move "" to sHome
+        Else ;
+            Move (Lowercase(vFolderFormat(sHome))) to sHome
         Move (SizeOfArray(asFiles) - 1) to iFileLast
         Move (ghoStatusPanel <> 0 and Active_State(ghoStatusPanel) = True) to bPanel
         If (bPanel = True) Begin
