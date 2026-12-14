@@ -137,7 +137,8 @@ Object DFUnitTestRunner_vw is a View
                 Object oTestCode_edt is a cRefactorScintillaEditor
                     Set Size to 70 310 //45 310
                     Set Location to 12 00
-                    Set psCodeFile to (psAppSrcPath(phoWorkspace(ghoApplication)) + "\" + CS_LegacyCode)
+                    // the first source folder: psAppSrcPath is the .sws's whole list (AppSrc;DFUnitTests;... since 2026-12-10)
+                    Set psCodeFile to (PathAtIndex(phoWorkspace(ghoApplication), psAppSrcPath(phoWorkspace(ghoApplication)), 1) + "\" + CS_LegacyCode)
                     Set peAnchors to anAll
                     Set pbExternalModifyCheck to False
                     // ghoFuncLib does not exist yet when this deferred view constructs, so

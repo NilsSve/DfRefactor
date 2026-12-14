@@ -97,7 +97,8 @@ Object oRefactorTestBench is a cRefactorDbView
                 Set Location to 17 6
                 Set phoEditorEditView to Self
                 Set phoEditorLegacy of ghoApplication to (Self)
-                Set psCodeFile to (psAppSrcPath(phoWorkspace(ghoApplication)) + "\" + CS_LegacyCode)
+                // the first source folder: psAppSrcPath is the .sws's whole list (AppSrc;DFUnitTests;... since 2026-12-10)
+                Set psCodeFile to (PathAtIndex(phoWorkspace(ghoApplication), psAppSrcPath(phoWorkspace(ghoApplication)), 1) + "\" + CS_LegacyCode)
                 
                 Property Boolean pbIsFileDropped False
                 
@@ -256,7 +257,8 @@ Object oRefactorTestBench is a cRefactorDbView
                 Delegate Set phoEditor to (Self)
                 Set phoEditorRefactored of ghoApplication to (Self)
                 Set phoEditor of ghoApplication to (Self)
-                Set psCodeFile to (psAppSrcPath(phoWorkspace(ghoApplication)) + "\" + CS_RefactoredCode)
+                // the first source folder: psAppSrcPath is the .sws's whole list (AppSrc;DFUnitTests;... since 2026-12-10)
+                Set psCodeFile to (PathAtIndex(phoWorkspace(ghoApplication), psAppSrcPath(phoWorkspace(ghoApplication)), 1) + "\" + CS_RefactoredCode)
                 Set pbExternalModifyCheck to False
                  
                 Procedure OnModified
