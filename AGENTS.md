@@ -49,6 +49,7 @@ The workspace's projects, all in `AppSrc/`:
 ## Running Tests
 
 - **Unit tests**: build and run `UnitTests64.exe` (from `UnitTests.src`). Headless: `UnitTests64.exe -c -o results.xml` (`-c` console/CI mode, `-o` writes JUnit XML); `--list` lists the tests and `--filter <text>` runs only matching ones (no match = exit -1). The fixtures are the `AppSrc/o*-Tests.pkg` files, pulled in by `AppSrc/oUnit_Tests.pkg`; `AppSrc/Tests/` holds sample *input* files, not fixtures. Each test procedure needs `{ Published = True }`. Since DFUnit 0.1.2 an error raised inside a test **fails** that test.
+- A test writes its scratch files in `UnitTestScratchFolder` (`DFUnitTests/UnitTestDataCopy.pkg`, `%TEMP%\DFRUnitScratch`, no closing separator) - never in the workspace's `Data` folder or another folder of the checkout - and names no path of this computer: the tests run on any computer.
 - `UnitTests.src` is a plain `cApplication`, so it carries stubs for what the code under test asks the real application object (`psTargetPkgFolder`, `SavedPlanJsonPath`, `WorkspaceSourceRoots`, …). A new `Get … of ghoApplication` in tested code may need a stub there.
 - **Interactive testing**: run `TestBench64.exe`. It runs the code in `AppSrc/LegacyCode.pkg` through refactoring functions and shows the result side-by-side, in `AppSrc/RefactoredCode.pkg` (gitignored).
 
