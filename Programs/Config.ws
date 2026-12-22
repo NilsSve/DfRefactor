@@ -1,6 +1,6 @@
 [Workspace]
 Home=..\
-AppSrcPath=AppSrc
+AppSrcPath=AppSrc;DFUnitTests;DFUnitTests\Stubs
 AppHTMLPath=AppHtml
 BitmapPath=Bitmaps
 IdeSrcPath=IdeSrc
