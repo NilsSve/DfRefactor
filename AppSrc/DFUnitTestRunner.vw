@@ -73,6 +73,14 @@ Object DFUnitTestRunner_vw is a View
                     Delegate Set phoOutputBox to Self
                     // Each line is written as soon as it is finished, so the output fills while the tests run.
                     Set pbShowLinesAsTheyCome to True
+
+                    // While the tests run, the status bar says which test runs (DFUnit 0.1.7)
+                    Procedure End_Construct_Object
+                        Forward Send End_Construct_Object
+                        If (ghoCommandBars <> 0) Begin
+                            Set phoStatusPane to (TestRunPane(Statusbar_Id(ghoCommandBars)))
+                        End
+                    End_Procedure
             
                     Set Floating_Menu_Object to  (oGridCopyMenu(Self))
             
