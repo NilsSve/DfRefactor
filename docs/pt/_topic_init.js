@@ -22,6 +22,13 @@ $(function() {
   var saved = null;
   try { saved = localStorage.getItem(KEY); } catch (e) { }
 
+  // DFRefactor names its Help language setting in the address, ?lang=en or ?lang=pt: that is the choice from now on.
+  var asked = /[?&]lang=(en|pt)\b/i.exec(location.search);
+  if (asked) {
+    saved = asked[1].toLowerCase();
+    try { localStorage.setItem(KEY, saved); } catch (e) { }
+  }
+
   // The front page only: the reader's own choice, or else the first of the browser's languages that the help has.
   if (!isPt && /\/(index\.html)?$/i.test(location.pathname)) {
     var wanted = saved;

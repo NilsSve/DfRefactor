@@ -39,7 +39,7 @@ Every function added that way is one the whole community gets, tested, to use ag
 
 The complete manual is online: **https://nilssve.github.io/DfRefactor/**
 
-It covers a full session step by step, every refactoring function with before-and-after examples, the command line, and how to add functions of your own. The same help is in `Help\DFRefactor.chm`, and in Portuguese in `Help\pt\DFRefactor.chm`. **Help language** in Program Settings chooses the one that F1 opens.
+It covers a full session step by step, every refactoring function with before-and-after examples, the command line, and how to add functions of your own. The same help is in `Help\DFRefactor.chm`, and in Portuguese in `Help\pt\DFRefactor-pt.chm`. **Help language** in Program Settings chooses the one that F1 opens, and the language of the online help.
 
 ---
 
