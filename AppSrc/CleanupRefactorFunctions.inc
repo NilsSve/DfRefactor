@@ -882,3 +882,81 @@
         Function_Return iRetval
     End_Function
 
+    /* ToDoReport (issue 88, 2026-12-31) - every ToDo comment of the selected files, in a log and in a CSV file to
+       sort and filter. REPORT ONLY. The converters leave a TODO where a change must be finished by hand, so the log
+       lists those first, apart from the developers' own. The parts are in cRefactorFuncLib (_ToDoScanFile and the
+       functions below it, unit-tested); this wrapper does the file I/O. */
+    { Published = True }
+    { Description = """
+        Reports only. Makes no changes to the source code.
+        Lists every ToDo comment in the selected files: the file, the line, the method, class or object it is in, and its text. The comments that DFRefactor added where a change must be finished by hand are listed first, and the developers' own after them.
+        ToDo and TODO are found at the start of a comment, in any letter case. To Do in two words is found only when a colon, USER: or DATE: follows it, or when it is the whole comment. Block comments are read too; strings are not.
+        A comment can name a person and a date: // ToDo USER: nils DATE: 2026-12-01 fix the rounding. A name of several words is written in double quotes.
+        The results are written to a log file; open it with Tools > Logs > Other Log Files. The same list is written to ToDoReport.csv in the same folder, to sort and filter in a spreadsheet program. Its Sort date column is empty for a date that can be read in more than one way, such as 01/02/2026.
+        { MethodType = eReportFunctionAll }
+        { FnGroup = Cleanup }
+        { SummaryText = Report: ToDo comments }
+        """ }
+    Function ToDoReport String[] ByRef asFiles String sParameter Returns Integer
+        tToDoItem[] aItems
+        String[] asCode asLines asCsv
+        String sHomePath sFolder sLogFile sFilePath
+        Integer iCh iFile iFileLast iItem iTotal iOwn iFound
+        Boolean bPanel bCancel bCsv
+
+        Get psHomeTarget of ghoApplication to sHomePath
+        Move (vFolderFormat(sHomePath) + CS_BackupFolder + CS_DirSeparator) to sFolder
+        Move (sFolder + CS_ToDoReportLogFile) to sLogFile
+        Get rfOpenOutput sLogFile to iCh
+        If (iCh < 0) Begin
+            Function_Return 0
+        End
+
+        Move False to bCancel
+        Move (SizeOfArray(asFiles) - 1) to iFileLast
+        Get _ReportPanelStart iFileLast to bPanel
+        For iFile from 0 to iFileLast
+            Move asFiles[iFile] to sFilePath
+            Send _ReportPanelFile bPanel "ToDo comments - File No:" "Scanning for ToDo comments:" sFilePath iFile iFileLast
+            Move (rfReadEncodedFileAsStringArray(sFilePath)) to asCode
+            Get _ToDoScanFile (&asCode) sFilePath (&aItems) to iFound
+            // Mid-run cancel: the safe accessor, NEVER Cancel_Check (it consumes the signal).
+            Get pbUserCancelRequested of ghoEngine to bCancel
+            If (bCancel = True) ;
+                Move iFileLast to iFile
+        Loop
+
+        Move (SizeOfArray(aItems)) to iTotal
+        Move 0 to iOwn
+        For iItem from 0 to (iTotal - 1)
+            If (aItems[iItem].bDFRefactor = True) ;
+                Increment iOwn
+        Loop
+
+        // Written with no ToDo found too, so an earlier run's list does not stay behind
+        Get _ToDoCsvLines (&aItems) (_ToDoListSeparator(Self)) to asCsv
+        Move (rfWriteEncodedFileFromStringArrayEx(&asCsv, (sFolder + CS_ToDoReportCsvFile), C_NewLine, True, True)) to bCsv
+
+        Writeln channel iCh "ToDo comments  (report only - no changes made)."
+        If (bCsv = True) ;
+            Writeln channel iCh ("The same list, to sort and filter in a spreadsheet program: " + sFolder + CS_ToDoReportCsvFile)
+        Else ;
+            Writeln channel iCh ("NOT WRITTEN: " + sFolder + CS_ToDoReportCsvFile + " - close it if it is open in another program, and run the report again.")
+        Writeln channel iCh ""
+        Writeln channel iCh ("ADDED BY DFREFACTOR - changes to finish by hand: " + String(iOwn))
+        Writeln channel iCh ""
+        Get _ToDoLogLines (&aItems) True to asLines
+        For iItem from 0 to (SizeOfArray(asLines) - 1)
+            Writeln channel iCh asLines[iItem]
+        Loop
+        Writeln channel iCh ""
+        Writeln channel iCh ("WRITTEN BY THE DEVELOPERS: " + String(iTotal - iOwn))
+        Writeln channel iCh ""
+        Get _ToDoLogLines (&aItems) False to asLines
+        For iItem from 0 to (SizeOfArray(asLines) - 1)
+            Writeln channel iCh asLines[iItem]
+        Loop
+        Writeln channel iCh ""
+        Send _ReportFinish iCh sLogFile iTotal bCancel bPanel " ToDo comment(s)."
+        Function_Return iTotal
+    End_Function

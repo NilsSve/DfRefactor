@@ -41,6 +41,7 @@ Use cBaseFuncLib.pkg
 Use SupplementalRefactoringClasses.pkg
 Use cFunctionsDataDictionary.dd
 Use cJsonObject.pkg            // DataTypeToJson / JsonToDataType - the TypeToStructReport catalogue cache
+Use cRegistry.pkg             // _ToDoListSeparator: the Windows region's list separator
 Use RefactorFileIO.pkg           // rfOpenOutput / rfCloseOutput - channel file I/O
 Use cEncodingHelpers.pkg         // rfHtmlEscape and the encoding helpers
 
@@ -8249,6 +8250,491 @@ Class cRefactorFuncLib is a cBaseFuncLib
         Move "cWorkspace pathing - usually redundant now (the .ws config sets the paths). See the header for the delete / append psSystemDfPath / replace psDfPath options." to asHints[0]
         Get _WatchListScanFile (&asCode) (&asReport) (&asWatch) (&asHints) to iSites
         Function_Return iSites
+    End_Function
+
+    /* ---- TODOREPORT, issue 88 (2026-12-31) ---------------------------------------------------------------------
+       ToDoReport (CleanupRefactorFunctions.inc) lists the ToDo comments of the selected files in a log and in a
+       CSV file. These are its parts, all pure but _ToDoListSeparator: _ToDoScanFile reads one file's lines,
+       _ToDoLogLines and _ToDoCsvLines write what it found. */
+
+    // The ToDo comments of one file, a tToDoItem each, appended to aItems; returns how many. An end comment and a
+    // block comment's lines are read alike. Never a string's text, a #HEADER region, a report image or a #DATA block.
+    // The scope is read off the code (_ToDoScopeStep), so a declaration in a comment or a macro is none.
+    Function _ToDoScanFile String[] ByRef asCode String sFile tToDoItem[] ByRef aItems Returns Integer
+        tLineInfo[] aInfo
+        tLineScan Scan
+        tToDoScope[] aScopes
+        String sLine sLow sOpenIn sPart sScope
+        Integer iItem iLast iFirst iLen iPos
+        Boolean bAny
+
+        // Most files hold no ToDo at all: they cost one look at each line, not the file walk.
+        Move False to bAny
+        Move (SizeOfArray(asCode) - 1) to iLast
+        For iItem from 0 to iLast
+            Move (Lowercase(asCode[iItem])) to sLow
+            If (sLow contains "todo" or sLow contains "to do") Begin
+                Move True to bAny
+                Move iLast to iItem
+            End
+        Loop
+        If (bAny = False) ;
+            Function_Return 0
+
+        Move (SizeOfArray(aItems)) to iFirst
+        Get ScanSourceFile (&asCode) to aInfo
+        For iItem from 0 to iLast
+            If (aInfo[iItem].eKind <> LK_StringText and aInfo[iItem].eKind <> LK_Header and ;
+                aInfo[iItem].eKind <> LK_Image and aInfo[iItem].eMacro <> MC_DataBlock) Begin
+                Move (Replaces(Character(9), asCode[iItem], " ")) to sLine
+                Move (Length(sLine)) to iLen
+                Move aInfo[iItem].sOpenIn to sOpenIn
+                If (aInfo[iItem].bBlockOpenIn = True) ;
+                    Move "/*" to sOpenIn
+                Get ScanSourceLine sLine sOpenIn True to Scan
+                If (aInfo[iItem].eMacro = MC_None) ;
+                    Send _ToDoScopeStep (&aScopes) Scan.sCode False
+                Get _ToDoScopeText (&aScopes) to sScope
+
+                // The text of the block comment open at the line's start
+                If (aInfo[iItem].bBlockOpenIn = True) Begin
+                    Move sLine to sPart
+                    If (Scan.iBlockEndAt > 0) ;
+                        Move (Left(sLine, (Scan.iBlockEndAt - 1))) to sPart
+                    Send _ToDoAddComment sPart sFile (iItem + 1) sScope (&aItems)
+                End
+                // A block comment that opens on the line
+                If (Scan.iBlockStartAt > 0) Begin
+                    Move (Mid(sLine, iLen, (Scan.iBlockStartAt + 2))) to sPart
+                    Move (Pos("*/", sPart)) to iPos
+                    If (iPos > 0) ;
+                        Move (Left(sPart, (iPos - 1))) to sPart
+                    Send _ToDoAddComment sPart sFile (iItem + 1) sScope (&aItems)
+                End
+                If (Scan.iCommentAt > 0) Begin
+                    Move (Mid(sLine, iLen, (Scan.iCommentAt + 2))) to sPart
+                    Send _ToDoAddComment sPart sFile (iItem + 1) sScope (&aItems)
+                End
+
+                // Last, so a comment behind End_Procedure still belongs to the procedure
+                If (aInfo[iItem].eMacro = MC_None) ;
+                    Send _ToDoScopeStep (&aScopes) Scan.sCode True
+            End
+        Loop
+        Function_Return (SizeOfArray(aItems) - iFirst)
+    End_Function
+
+    // The classes, objects and methods open around a line, outermost first, moved on by the line's code: with bEnds
+    // False a declaration adds one, with bEnds True an End_ line takes it off. A class is never inside anything and a
+    // method never inside a method, so either one drops what an uneven #IF block left open.
+    Procedure _ToDoScopeStep tToDoScope[] ByRef aScopes String sCode Boolean bEnds
+        tToDoScope Scope
+        String sWord sName
+        Integer iLast
+
+        Move (Lowercase(_NthWord(Self, sCode, 1))) to sWord
+        Move (SizeOfArray(aScopes) - 1) to iLast
+        If (bEnds = True) Begin
+            If (sWord = "cd_end_object") ;
+                Move "end_object" to sWord
+            If (sWord <> "end_class" and sWord <> "end_object" and sWord <> "end_procedure" and sWord <> "end_function") ;
+                Procedure_Return
+            Move (Mid(sWord, Length(sWord), 5)) to sWord
+            If (sWord = "procedure" or sWord = "function") ;
+                Move "method" to sWord
+            // the innermost one of that kind, and what is still open inside it
+            While (iLast >= 0)
+                If (aScopes[iLast].sKind = sWord) Begin
+                    Move (ResizeArray(aScopes, iLast)) to aScopes
+                    Procedure_Return
+                End
+                Decrement iLast
+            Loop
+            Procedure_Return
+        End
+
+        If (sWord = "cd_popup_object") ;
+            Move "object" to sWord
+        If (sWord <> "class" and sWord <> "object" and sWord <> "procedure" and sWord <> "function") ;
+            Procedure_Return
+        Get _NthWord sCode 2 to sName
+        If (sWord = "procedure" and Lowercase(sName) = "set") ;
+            Get _NthWord sCode 3 to sName
+        If (sName = "") ;
+            Procedure_Return
+        If (sWord = "class") ;
+            Move (ResizeArray(aScopes, 0)) to aScopes
+        If (sWord = "procedure" or sWord = "function") Begin
+            Move "method" to sWord
+            If (iLast >= 0) Begin
+                If (aScopes[iLast].sKind = "method") ;
+                    Move (ResizeArray(aScopes, iLast)) to aScopes
+            End
+        End
+        Move sWord to Scope.sKind
+        Move sName to Scope.sName
+        Move Scope to aScopes[SizeOfArray(aScopes)]
+    End_Procedure
+
+    // The scope as the report shows it: "oOrder.Save" for a method in an object or class, "Save" for a global one,
+    // "oOrder" for a comment in the object but in no method, "" outside everything.
+    Function _ToDoScopeText tToDoScope[] ByRef aScopes Returns String
+        Integer iLast
+
+        Move (SizeOfArray(aScopes) - 1) to iLast
+        If (iLast < 0) ;
+            Function_Return ""
+        If (aScopes[iLast].sKind = "method" and iLast > 0) ;
+            Function_Return (aScopes[iLast - 1].sName + "." + aScopes[iLast].sName)
+        Function_Return aScopes[iLast].sName
+    End_Function
+
+    // Adds a tToDoItem to aItems when sComment, a comment's text without its markers, is a ToDo.
+    Procedure _ToDoAddComment String sComment String sFile Integer iLine String sScope tToDoItem[] ByRef aItems
+        tToDoItem NewItem
+        String sText
+        Boolean bToDo
+
+        Get _ToDoCommentText sComment (&sText) to bToDo
+        If (bToDo = False) ;
+            Procedure_Return
+        Move sFile to NewItem.sFile
+        Move iLine to NewItem.iLine
+        Move sScope to NewItem.sScope
+        Get _ToDoFromDFRefactor sText to NewItem.bDFRefactor
+        Get _ToDoTakeTag (&sText) "user:" to NewItem.sUser
+        Get _ToDoTakeTag (&sText) "date:" to NewItem.sDate
+        // "date: ... user: ...", all lowercase: user: stands first only now
+        If (NewItem.sUser = "") ;
+            Get _ToDoTakeTag (&sText) "user:" to NewItem.sUser
+        Get _ToDoSortDate NewItem.sDate to NewItem.sSortDate
+        Move sText to NewItem.sText
+        Move NewItem to aItems[SizeOfArray(aItems)]
+    End_Procedure
+
+    // Is sComment a ToDo? sText is then what follows the word. The comment starts with it, or a comment inside the
+    // comment does: a converter that comments a line out writes its TODO behind it ("// Set psX ...  // TODO ...").
+    // The // of a web address, or of a quoted text in a commented-out line, starts no comment.
+    Function _ToDoCommentText String sComment String ByRef sText Returns Boolean
+        String sBefore
+        Integer iPos
+        Boolean bToDo
+
+        Move "" to sText
+        While (sComment <> "")
+            Move (Trim(sComment)) to sComment
+            While (sComment <> "" and Pos(Left(sComment, 1), "/*! ") > 0)
+                Move (Mid(sComment, Length(sComment), 2)) to sComment
+            Loop
+            Get _ToDoStartsText sComment (&sText) to bToDo
+            If (bToDo = True) ;
+                Function_Return True
+            // on to the next // in it
+            Move (Pos("//", sComment)) to iPos
+            Move "" to sBefore
+            If (iPos > 1) ;
+                Move (Mid(sComment, 1, (iPos - 1))) to sBefore
+            If (iPos = 0) ;
+                Move "" to sComment
+            Else Begin
+                Move (Mid(sComment, Length(sComment), (iPos + 2))) to sComment
+                If (sBefore = ":" or sBefore = '"' or sBefore = "'") ;
+                    Move ("- " + sComment) to sComment      // no comment starts here
+            End
+        Loop
+        Function_Return False
+    End_Function
+
+    // Does sComment start with the word ToDo, in any letter case? sText is the rest, a ":" or "-" before it taken
+    // off. "To Do" in two words is common in plain text ("To do this, open the table"), so it counts only when it is
+    // the whole comment or a colon, USER: or DATE: follows.
+    Function _ToDoStartsText String sComment String ByRef sText Returns Boolean
+        String sLow sRest
+
+        Move (Lowercase(sComment)) to sLow
+        If (Left(sLow, 4) = "todo") Begin
+            If (_IsIdentifierChar(Self, Mid(sLow, 1, 5)) = True) ;
+                Function_Return False
+            Move (Mid(sComment, Length(sComment), 5)) to sText
+            Get _ToDoTrimText sText to sText
+            Function_Return True
+        End
+        If (Left(sLow, 5) = "to do") Begin
+            Move (Trim(Mid(sLow, Length(sLow), 6))) to sRest
+            If (sRest = "" or Left(sRest, 1) = ":" or Left(sRest, 5) = "user:" or Left(sRest, 5) = "date:") Begin
+                If (_IsIdentifierChar(Self, Mid(sLow, 1, 6)) = True) ;
+                    Function_Return False
+                Move (Mid(sComment, Length(sComment), 6)) to sText
+                Get _ToDoTrimText sText to sText
+                Function_Return True
+            End
+        End
+        Function_Return False
+    End_Function
+
+    // sText without the blanks around it and the ":" and "-" in front.
+    Function _ToDoTrimText String sText Returns String
+        Move (Trim(sText)) to sText
+        While (sText <> "" and Pos(Left(sText, 1), ":- ") > 0)
+            Move (Mid(sText, Length(sText), 2)) to sText
+        Loop
+        Function_Return sText
+    End_Function
+
+    // The value of the tag sTag ("user:" or "date:") in sText, taken out of sText; "" when it is not there. The value
+    // is the next word, or a text in double quotes. At the front the tag counts in any letter case; further in it
+    // must start with a capital, so "tell the user: press OK" keeps its words.
+    Function _ToDoTakeTag String ByRef sText String sTag Returns String
+        String sLow sRest sValue sBefore
+        Integer iPos iFrom iEnd iLen
+
+        Move (Lowercase(sText)) to sLow
+        Move (Length(sText)) to iLen
+        Move 0 to iPos
+        Move 1 to iFrom
+        Repeat
+            Move (Pos(sTag, Mid(sLow, iLen, iFrom))) to iPos
+            If (iPos > 0) Begin
+                Move (iPos + iFrom - 1) to iPos
+                Move (iPos + 1) to iFrom
+                If (iPos > 1) Begin
+                    Move (Mid(sText, 1, (iPos - 1))) to sBefore
+                    If (_IsIdentifierChar(Self, sBefore) = True or Mid(sText, 1, iPos) = Mid(sLow, 1, iPos)) ;
+                        Move -1 to iPos     // not this one: look further
+                End
+            End
+        Until (iPos >= 0)
+        If (iPos = 0) ;
+            Function_Return ""
+
+        Move (Trim(Mid(sText, iLen, (iPos + Length(sTag))))) to sRest
+        If (Left(sRest, 1) = '"') Begin
+            Move (Mid(sRest, Length(sRest), 2)) to sRest
+            Move (Pos('"', sRest)) to iEnd
+        End
+        Else ;
+            Move (Pos(" ", sRest)) to iEnd
+        If (iEnd = 0) ;
+            Move (Length(sRest) + 1) to iEnd
+        Move (Trim(Left(sRest, (iEnd - 1)))) to sValue
+        While (sValue <> "" and Pos(Right(sValue, 1), ",;") > 0)
+            Move (Left(sValue, (Length(sValue) - 1))) to sValue
+        Loop
+        // "USER: DATE: 2026-12-01": the tag has no value
+        If (Lowercase(Left(sValue, 5)) = "user:" or Lowercase(Left(sValue, 5)) = "date:") Begin
+            Move "" to sValue
+            Move 0 to iEnd
+        End
+        Move (Trim(Left(sText, (iPos - 1))) * Trim(Mid(sRest, Length(sRest), (iEnd + 1)))) to sText
+        Get _ToDoTrimText sText to sText
+        Function_Return sValue
+    End_Function
+
+    // One to four digits and nothing else.
+    Function _ToDoIsNumber String sText Returns Boolean
+        Integer iChar iLen
+
+        Move (Length(sText)) to iLen
+        If (iLen < 1 or iLen > 4) ;
+            Function_Return False
+        For iChar from 1 to iLen
+            If (Pos(Mid(sText, 1, iChar), "0123456789") = 0) ;
+                Function_Return False
+        Loop
+        Function_Return True
+    End_Function
+
+    // sDate as yyyy-mm-dd when it can be read in one way only, else "". Year first, or day and month before a
+    // four-digit year where one of the two is above 12 (or both are the same): 01/02/2026 stays "".
+    Function _ToDoSortDate String sDate Returns String
+        String[] asPart
+        Integer iPart iYear iMonth iDay iOne iTwo iDays
+
+        Move (Replaces("/", sDate, "-")) to sDate
+        Move (Replaces(".", sDate, "-")) to sDate
+        If (Length(sDate) = 8 and Pos("-", sDate) = 0) ;
+            Move (Left(sDate, 4) + "-" + Mid(sDate, 2, 5) + "-" + Mid(sDate, 2, 7)) to sDate
+        Move (StrSplitToArray(sDate, "-")) to asPart
+        If (SizeOfArray(asPart) <> 3) ;
+            Function_Return ""
+        For iPart from 0 to 2
+            If (_ToDoIsNumber(Self, asPart[iPart]) = False) ;
+                Function_Return ""
+        Loop
+        If (Length(asPart[0]) = 4) Begin
+            Move asPart[0] to iYear
+            Move asPart[1] to iMonth
+            Move asPart[2] to iDay
+        End
+        Else If (Length(asPart[2]) = 4) Begin
+            Move asPart[0] to iOne
+            Move asPart[1] to iTwo
+            Move asPart[2] to iYear
+            If (iOne <= 12 and iTwo <= 12 and iOne <> iTwo) ;
+                Function_Return ""
+            Move iTwo to iMonth
+            Move iOne to iDay
+            If (iTwo > 12) Begin
+                Move iOne to iMonth
+                Move iTwo to iDay
+            End
+        End
+        Else ;
+            Function_Return ""
+
+        If (iYear < 1900 or iYear > 2199 or iMonth < 1 or iMonth > 12 or iDay < 1) ;
+            Function_Return ""
+        Move 31 to iDays
+        If (iMonth = 4 or iMonth = 6 or iMonth = 9 or iMonth = 11) ;
+            Move 30 to iDays
+        If (iMonth = 2) Begin
+            Move 28 to iDays
+            If (Mod(iYear, 4) = 0 and (Mod(iYear, 100) <> 0 or Mod(iYear, 400) = 0)) ;
+                Move 29 to iDays
+        End
+        If (iDay > iDays) ;
+            Function_Return ""
+        Function_Return (String(iYear) + "-" + Right(("0" + String(iMonth)), 2) + "-" + Right(("0" + String(iDay)), 2))
+    End_Function
+
+    /* Did DFRefactor write this ToDo (sText: what follows the word)? "(DFRefactor)" says so. The grid, list and
+       timer converters write a TODO without it, and must: the Deep Scan and the analyzer read "TODO (DFRefactor)"
+       above a line as "a converter refused this line" and keep quiet about it (cDeepScanner.ScanLines,
+       cModAnalyzer.VerifySkipMarker). So those are known by their wording, which also finds the ones in code that
+       was converted before this report. A new converter TODO without the marker belongs in these lists. */
+    Function _ToDoFromDFRefactor String sText Returns Boolean
+        String[] asStart asHolds
+        String sLow
+        Integer iItem
+
+        Move (Lowercase(sText)) to sLow
+        If (sLow contains "(dfrefactor)") ;
+            Function_Return True
+
+        Move "(ccjgrid conversion)"                                  to asStart[0]
+        Move "legacy entry-item options"                             to asStart[1]
+        Move "calculated column - onsetcalculatedvalue"              to asStart[2]
+        Move "dblist "                                               to asStart[3]
+        Move "closest ccjgrid equivalent is"                         to asStart[4]
+        Move "closest cdbcjgrid equivalent is"                       to asStart[5]
+        Move "closest cdbcjgridpromptlist equivalent is"             to asStart[6]
+        Move "legacy grid method --"                                 to asStart[7]
+        Move "set form_bitmap -- ccjgrid"                            to asStart[8]
+        Move "add to var decls:"                                     to asStart[9]
+        Move "this grid was converted inside a procedure"            to asStart[10]
+        Move "populate this grid with data. loop and fill"           to asStart[11]
+        Move "this list's item_list items could not become"          to asStart[12]
+        Move "some on_item entries used a non-literal prompt"        to asStart[13]
+        Move "dftimer->ctimer"                                       to asStart[14]
+        Move "df26 (get form)"                                       to asStart[15]
+        Move "the object that declares "                             to asStart[16]     // WriteUnitTestStubs
+        Move "the declaration's parameters could not be read"        to asStart[17]
+        Move "give the parameters values, and set up what"           to asStart[18]
+        Move "dummy procedure. you need to fill it"                  to asStart[19]     // the exported test stub
+        For iItem from 0 to (SizeOfArray(asStart) - 1)
+            If (Left(sLow, Length(asStart[iItem])) = asStart[iItem]) ;
+                Function_Return True
+        Loop
+
+        Move " has no ccjgrid counterpart"                           to asHolds[0]
+        Move " has no codejock counterpart"                          to asHolds[1]
+        Move " whose own behaviour this "                            to asHolds[2]
+        Move " takes the digits left and right of the decimal separator" to asHolds[3]
+        Move " a get compiles at any count and drops the surplus"    to asHolds[4]
+        For iItem from 0 to (SizeOfArray(asHolds) - 1)
+            If (sLow contains asHolds[iItem]) ;
+                Function_Return True
+        Loop
+        Function_Return False
+    End_Function
+
+    // The log's lines for one origin: DFRefactor's own ToDos (bDFRefactor) or the developers', file by file.
+    Function _ToDoLogLines tToDoItem[] ByRef aItems Boolean bDFRefactor Returns String[]
+        String[] asLines
+        String sFile sLine sTags
+        Integer iItem
+
+        Move "" to sFile
+        For iItem from 0 to (SizeOfArray(aItems) - 1)
+            If (aItems[iItem].bDFRefactor = bDFRefactor) Begin
+                If (aItems[iItem].sFile <> sFile) Begin
+                    If (sFile <> "") ;
+                        Move "" to asLines[SizeOfArray(asLines)]
+                    Move aItems[iItem].sFile to sFile
+                    Move ("=== " + sFile + " ===") to asLines[SizeOfArray(asLines)]
+                End
+                Move ("Line " + String(aItems[iItem].iLine)) to sLine
+                If (aItems[iItem].sScope <> "") ;
+                    Move (sLine + " (" + aItems[iItem].sScope + ")") to sLine
+                Move (sLine + ": " + aItems[iItem].sText) to sLine
+                Move "" to sTags
+                If (aItems[iItem].sUser <> "") ;
+                    Move ("USER: " + aItems[iItem].sUser) to sTags
+                If (aItems[iItem].sDate <> "") ;
+                    Move (Trim(sTags * "DATE:" * aItems[iItem].sDate)) to sTags
+                If (sTags <> "") ;
+                    Move (RTrim(sLine) + "   [" + sTags + "]") to sLine
+                Move sLine to asLines[SizeOfArray(asLines)]
+            End
+        Loop
+        If (SizeOfArray(asLines) = 0) ;
+            Move "None." to asLines[0]
+        Function_Return asLines
+    End_Function
+
+    // One text field of the CSV file: in quotes, a quote in it doubled. A text that starts with = + - or @ gets a
+    // blank in front, or a spreadsheet reads it as a formula ("// TODO === fix this ===").
+    Function _ToDoCsvField String sValue Returns String
+        If (sValue <> "" and Pos(Left(sValue, 1), "=+-@") > 0) ;
+            Move (" " + sValue) to sValue
+        Function_Return ('"' + Replaces('"', sValue, '""') + '"')
+    End_Function
+
+    // The CSV file's lines: the column names, then one line per ToDo, its fields parted by sSeparator.
+    Function _ToDoCsvLines tToDoItem[] ByRef aItems String sSeparator Returns String[]
+        String[] asLines
+        String sLine sOrigin
+        Integer iItem
+
+        Move (Replaces(",", "File,Line,Method or object,Text,User,Date,Sort date,Written by", sSeparator)) to asLines[0]
+        For iItem from 0 to (SizeOfArray(aItems) - 1)
+            Move "Developer" to sOrigin
+            If (aItems[iItem].bDFRefactor = True) ;
+                Move "DFRefactor" to sOrigin
+            Move (_ToDoCsvField(Self, aItems[iItem].sFile) + sSeparator + String(aItems[iItem].iLine)) to sLine
+            Move (sLine + sSeparator + _ToDoCsvField(Self, aItems[iItem].sScope))    to sLine
+            Move (sLine + sSeparator + _ToDoCsvField(Self, aItems[iItem].sText))     to sLine
+            Move (sLine + sSeparator + _ToDoCsvField(Self, aItems[iItem].sUser))     to sLine
+            Move (sLine + sSeparator + _ToDoCsvField(Self, aItems[iItem].sDate))     to sLine
+            Move (sLine + sSeparator + _ToDoCsvField(Self, aItems[iItem].sSortDate)) to sLine
+            Move (sLine + sSeparator + sOrigin) to asLines[SizeOfArray(asLines)]
+        Loop
+        Function_Return asLines
+    End_Function
+
+    // The list separator of this computer's Windows region, "," when it cannot be read: Excel opens a CSV file with
+    // another one as a single column. (DF_DECIMAL_SEPARATOR cannot tell: the application sets it to ".".)
+    Function _ToDoListSeparator Returns String
+        Handle hoRegistry
+        String sSeparator
+        Boolean bOpen
+
+        Move "" to sSeparator
+        Get Create (RefClass(cRegistry)) to hoRegistry
+        If (hoRegistry = 0) ;
+            Function_Return ","
+        Set pfAccessRights of hoRegistry to KEY_READ
+        Set phRootKey of hoRegistry to HKEY_CURRENT_USER
+        Get OpenKey of hoRegistry "Control Panel\International" to bOpen
+        If (bOpen = True) Begin
+            If (ValueExists(hoRegistry, "sList")) ;
+                Get ReadString of hoRegistry "sList" to sSeparator
+            Send CloseKey of hoRegistry
+        End
+        Send Destroy of hoRegistry
+        If (Length(sSeparator) <> 1) ;
+            Move "," to sSeparator
+        Function_Return sSeparator
     End_Function
 
     // Page title and opening paragraph for one generated function-help file. Kept beside the
