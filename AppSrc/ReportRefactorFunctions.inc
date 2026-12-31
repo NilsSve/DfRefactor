@@ -1235,6 +1235,72 @@
         Function_Return iTotal
     End_Function
 
+    /* SequentialIoChannelReport (issue 89, 2026-12-31) - the sequential I/O commands that name no channel. REPORT
+       ONLY: which channel is right is the developer's decision. The scan core is the pure cRefactorFuncLib.
+       _SequentialIoScanFile (unit-tested); this wrapper does the file I/O. Mirrors LegacyDfPathReport. */
+    { Published = True }
+    { Description = """
+        Reports only. Makes no changes to the source code.
+        Lists the commands that read or write a sequential file without naming a channel: Direct_Input, Direct_Output, Append_Output, Close_Input, Close_Output, Flush_Output, Read, Readln, Read_Block, Read_Hex, Write, Writeln and Write_Hex.
+        Such a command uses the channel that was named last, anywhere in the program. That works while one file is open, but with two files open it can read or write the wrong one.
+        Example: Readln sLine is listed, and Readln channel iChannel sLine is not.
+        When a command above it in the same procedure or function names a channel, that channel and its line are shown too.
+        The results are written to a log file; open it with Tools > Logs > Other Log Files.
+        { MethodType = eReportFunctionAll }
+        { FnGroup = Modernization }
+        { SummaryText = Report: sequential I/O commands without a channel }
+        """ }
+    Function SequentialIoChannelReport String[] ByRef asFiles String sParameter Returns Integer
+        String sHomePath sLogFile sFilePath
+        String[] asCode asReport asEmpty
+        Integer iCh iFile iFileLast iTotal iFound
+        Boolean bPanel bCancel
+
+        Get psHomeTarget of ghoApplication to sHomePath
+        Move (vFolderFormat(sHomePath) + CS_BackupFolder + CS_DirSeparator + CS_SequentialIoLogFile) to sLogFile
+        Get rfOpenOutput sLogFile to iCh
+        If (iCh < 0) Begin
+            Function_Return 0
+        End
+
+        Writeln channel iCh "Sequential I/O commands that name no channel  (report only - no changes made)."
+        Writeln channel iCh "Such a command uses the channel that was named last, anywhere in the program - input and output each have"
+        Writeln channel iCh "their own. With two files open it can read or write the wrong one."
+        Writeln channel iCh "To correct a line, get a channel with Seq_New_Channel, name it in every command for that file, and give it"
+        Writeln channel iCh "back with Seq_Release_Channel after closing the file:"
+        Writeln channel iCh "    Get Seq_New_Channel to iChannel"
+        Writeln channel iCh "    Direct_Input channel iChannel sFileName"
+        Writeln channel iCh "    Readln channel iChannel sLine"
+        Writeln channel iCh "    Close_Input channel iChannel"
+        Writeln channel iCh "    Send Seq_Release_Channel iChannel"
+        Writeln channel iCh "'named last above it' is read from the lines of the same procedure or function, from the top down. A method"
+        Writeln channel iCh "called in between can have named another channel."
+        Writeln channel iCh ""
+
+        Move 0 to iTotal
+        Move False to bCancel
+        Move (SizeOfArray(asFiles) - 1) to iFileLast
+        Get _ReportPanelStart iFileLast to bPanel
+        For iFile from 0 to iFileLast
+            Move asFiles[iFile] to sFilePath
+            Send _ReportPanelFile bPanel "Sequential I/O - File No:" "Scanning sequential I/O commands:" sFilePath iFile iFileLast
+            Move (rfReadEncodedFileAsStringArray(sFilePath)) to asCode
+            Move asEmpty to asReport
+            Get _SequentialIoScanFile (&asCode) (&asReport) to iFound
+            If (iFound > 0) Begin
+                Send _ReportWriteFindings iCh sFilePath asReport
+                Add iFound to iTotal
+            End
+            // Mid-run cancel: the safe accessor, NEVER Cancel_Check (it consumes the signal).
+            Get pbUserCancelRequested of ghoEngine to bCancel
+            If (bCancel = True) ;
+                Move iFileLast to iFile
+        Loop
+
+        Send _ReportFinish iCh sLogFile iTotal bCancel bPanel " sequential I/O command(s) without a channel."
+        Function_Return iTotal
+    End_Function
+
     /* TestCoverageReport (Nils 2026-12-05) - the DFRefactor half of DFUnit's test coverage. A DFUnit test program
        built with "Define DFUNIT_ENABLE_COVERAGE for 1" before "Use DFUnit.pkg" and run with --coverage <file>
        writes the message names of the methods the test run called (DFUnit's Coverage.pkg); this report reads every
