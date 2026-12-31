@@ -192,6 +192,39 @@
         Function_Return iEmptyLines
     End_Function
 
+    /* RemoveOldDatedComments (issue 87, 2026-12-31). A whole-file function: a line function either writes its line
+       back (a removed comment would leave a blank line) or drops the whole line (the code before a comment with it),
+       and this one needs both. The rules are in cRefactorFuncLib (_DatedCommentYear, _RemoveDatedCommentsBefore). */
+    { Published = True }
+    { Description = """
+        Removes old comments that contain only a developer's initials and a date, such as //pb 05/06/2013 or // 2014-09-14 NGS.
+        A comment is removed when its year is more than the selected number of years ago. Only the year is compared: with 5 years selected in 2026, a comment from 2021 is kept and one from 2020 is removed.
+        Example: String sName  // pb 05/06/2013 -> String sName
+        A comment on a line of its own is removed together with the line. It is kept when there is another comment line directly above or below it, because it can say who wrote that comment and when.
+        A comment with any other text is kept, and so is a date without initials. The initials are two to four letters, and the year must have four digits.
+        The removed names and dates cannot be recreated from the source code, so make sure that the code is under version control or that you have a backup.
+        { MethodType = eOtherFunction }
+        { FnGroup = Cleanup }
+        { EnumList = 1,2,3,5,10,15,20}
+        { InitialValue = 5 }
+        { ParamHelp = Select the age in years. Comments that are older than this are removed. }
+        { SummaryText = Removed: Old dated comments }
+        """ }
+    Function RemoveOldDatedComments String[] ByRef asCode String sParameter Returns Integer
+        Integer iYears iCount
+        DateTime dtNow
+
+        Move 0 to iYears
+        If (_ToDoIsNumber(Self, Trim(sParameter)) = True) ;
+            Move (Trim(sParameter)) to iYears
+        // No usable age: the first-use value, never "remove them all"
+        If (iYears < 1) ;
+            Move 5 to iYears
+        Move (CurrentDateTime()) to dtNow
+        Get _RemoveDatedCommentsBefore (&asCode) (DateGetYear(dtNow) - iYears) to iCount
+        Function_Return iCount
+    End_Function
+
     { Published = True }
     { Description = """
         Removes the code markers that old versions of the Studio added, such as '//AB-Store'.
