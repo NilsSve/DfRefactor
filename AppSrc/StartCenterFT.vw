@@ -898,9 +898,10 @@ Object oStartCenter_vw is a cRDCDbView
          1. the target DataFlex version, if none is chosen - the copy gets its own .sws for it, and the
             copy dialog cannot ask for that itself;
          2. the workspace to copy, from the Open dialog the sidebar uses (which also puts it in Recent);
-         3. two answers that need no copy: a workspace that IS a copy made here opens as it is (a copy
-            of a copy helps nobody), and an original that already HAS a copy offers that copy first -
-            No makes another;
+         3. two questions: a workspace that IS a copy made here offers to open as it is, and an
+            original that already HAS a copy offers to open that copy. Yes is the default, No makes
+            another copy. (Until 2027-01-02 a copy could not be copied. Nils: a converted copy becomes
+            the real workspace, and then it may need to be copied or moved like any other.)
          4. the chosen workspace is opened, because the copy dialog copies the open workspace
             (ActivateCopyScopeDialog, on oMain), and the dialog follows.
 
@@ -926,9 +927,11 @@ Object oStartCenter_vw is a cRDCDbView
             Move (WorkspaceCopyRecordDateText(sRec)) to sDay
             If (sDay <> "") ;
                 Move (", made on " + sDay) to sDay
-            Send FTInfoBox ("This workspace is already a copy of the one in " + ScFolderOf(Self, WorkspaceCopyRecordPath(sRec)) + sDay + ". The original is untouched, so work on this one directly. It opens now.") "Already a copy"
-            Send UpdateWorkspaceSelectorDisplay of ghoApplication sFile
-            Procedure_Return
+            Move (FTYesNoBox(("This workspace is a copy of the one in " + ScFolderOf(Self, WorkspaceCopyRecordPath(sRec)) + sDay + "." + Character(10) + Character(10) + "Open this workspace and work on it? No makes a new copy of it."), "Already a copy", MB_DEFBUTTON1)) to eResponse
+            If (eResponse = MBR_Yes) Begin
+                Send UpdateWorkspaceSelectorDisplay of ghoApplication sFile
+                Procedure_Return
+            End
         End
 
         Get WorkspaceCopyMadeRecord of ghoApplication sFile to sRec
