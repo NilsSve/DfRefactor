@@ -17,6 +17,7 @@ Use RefactorConstants.h.pkg
 Use RefactorFileIO.pkg
 Use cEncodingHelpers.pkg         // rfHtmlEscape and the encoding helpers
 Use JsonEnhancement.pkg          // MemberEnh / MemberValueEnh - the .sws.lock and a package's .sws
+Use CompileErrorParser.pkg       // CompilerCrashWords - what the exit code of a crashed program says
 Use SwsFileReader.pkg            // rfReadSwsJsonFile - the JSON .sws reader behind the SwsJson* readers
 
 /*  cLibraryInventory - what shared libraries does a workspace use, and where do they stand
@@ -438,6 +439,103 @@ Function SwsProgramsMissingNote Global String[] asLost Returns String
         Move (sList + asLost[i]) to sList
     Loop
     Function_Return (String(iMax + 1) + " program(s) the old workspace file listed did not survive the conversion: " + sList + ". Add them back to the " + '"projects"' + " list in the .sws, or they will be missing from Compile program.")
+End_Function
+
+/* THE VERDICT WHEN df-cli LEFT THE .sws AS IT WAS (Nils 2027-01-02). It used to name an unresolved library as
+   "the usual cause" every time, also when every library was fine and df-cli had crashed - Nils took the libraries
+   out of a workspace over it. So: a crash is called a crash, by df-cli's exit code, and a library is named only
+   when asBadRefs (UnresolvableLibraryRefs) holds one. Pure. */
+Function DfCliNotConvertedText Global Integer iExitCode String[] asBadRefs Returns String
+    String sText sCrash
+    Integer iRef
+
+    Move (CompilerCrashWords(iExitCode)) to sCrash
+    If (sCrash <> "") ;
+        Move ("NOT converted - df-cli crashed (" + sCrash + ") and did not say why. The file is still in the older INI format.") to sText
+    Else ;
+        Move "NOT converted - the file is still in the older INI format. What df-cli said is above." to sText
+    If (SizeOfArray(asBadRefs) > 0) Begin
+        Move (sText + " df-cli reads every library before it converts anything, and these references do not resolve:") to sText
+        For iRef from 0 to (SizeOfArray(asBadRefs) - 1)
+            Move (sText + " [" + asBadRefs[iRef] + "]") to sText
+        Loop
+    End
+    Function_Return sText
+End_Function
+
+/* Saves the text file sFile as UTF-8, without a BOM, when it holds letters in the older Windows encoding. Answers
+   0 = nothing to do (plain ASCII, UTF-8 already, no such file), 1 = saved, -1 = it could not be saved.
+   bBackup True keeps the old file beside it as <name>.ansi.bak - .ansi2.bak when that name is taken, so a backup is
+   never overwritten - and sBackup gets its path. Each line is read as what its own bytes are (rfReadToolOutputLines),
+   and the line breaks and the final one stay as they were. No BOM, because Windows' own INI functions, which read a
+   Config.ws, do not see a [Section] behind one. */
+Function TextFileToUtf8 Global String sFile Boolean bBackup String ByRef sBackup Returns Integer
+    UChar[] ucaFile ucaLine ucaBreak ucaOut
+    String[] asLines
+    Integer iSize iRead iStart iLine iLast iByte iOut iNumber iChannel iLastByte
+    Boolean bHasBom bOk bTrailing
+
+    Move "" to sBackup
+    If (Trim(sFile) = "") ;
+        Function_Return 0
+    If (vFilePathExists(sFile) = 0) ;
+        Function_Return 0
+    Get _rfReadFileBytes sFile 0 (&ucaFile) (&iSize) (&iRead) (&bHasBom) (&iStart) to bOk
+    If (bOk = False or bHasBom = True) ;
+        Function_Return 0
+    If (_rfBytesAreUtf8(&ucaFile, 0, iRead)) ;
+        Function_Return 0
+    If (rfIsFileReadOnly(sFile)) ;
+        Function_Return -1
+
+    If (bBackup = True) Begin
+        Move (sFile + ".ansi.bak") to sBackup
+        Move 1 to iNumber
+        While (vFilePathExists(sBackup))
+            Increment iNumber
+            Move (sFile + ".ansi" + String(iNumber) + ".bak") to sBackup
+        Loop
+        If (vCopyFile(sFile, sBackup) <> 0) Begin
+            Move "" to sBackup
+            Function_Return -1
+        End
+    End
+
+    Move (rfReadToolOutputLines(sFile)) to asLines
+    Move (rfStringToUtf8Bytes(rfDetectFileLineBreak(sFile))) to ucaBreak
+    Move ucaFile[iRead - 1] to iLastByte
+    Move (iLastByte = 10) to bTrailing
+    Move 0 to iOut
+    Move (SizeOfArray(asLines) - 1) to iLast
+    For iLine from 0 to iLast
+        Move (rfStringToUtf8Bytes(asLines[iLine])) to ucaLine
+        For iByte from 0 to (SizeOfArray(ucaLine) - 1)
+            Move ucaLine[iByte] to ucaOut[iOut]
+            Increment iOut
+        Loop
+        If (iLine < iLast or bTrailing = True) Begin
+            For iByte from 0 to (SizeOfArray(ucaBreak) - 1)
+                Move ucaBreak[iByte] to ucaOut[iOut]
+                Increment iOut
+            Loop
+        End
+    Loop
+
+    Move (Seq_New_Channel()) to iChannel
+    If (iChannel < 0) ;
+        Function_Return -1
+    Move False to Err
+    Direct_Output channel iChannel ("binary:" + sFile)
+    If (SeqEof) Begin
+        Send Seq_Release_Channel iChannel
+        Function_Return -1
+    End
+    Write channel iChannel ucaOut
+    Close_Output channel iChannel
+    Send Seq_Release_Channel iChannel
+    If (Err) ;
+        Function_Return -1
+    Function_Return 1
 End_Function
 
 /*  The last iMaxLines non-blank lines of a captured tool run as one indented block - "" when it
@@ -883,6 +981,44 @@ Class cLibraryInventory is a cObject
         Get _FolderOf sSwsFile to sHome
         Get _ResolvePath sHome sValue to sPath
         Function_Return sPath
+    End_Function
+
+    /* THE TWO FILES df-cli CONVERTS, AS UTF-8 (Nils 2027-01-02). "df-cli convert" crashes - exit code 0xC0000409, and
+       no message - on a letter like a-ring or o-umlaut in the older Windows encoding: in the INI .sws, for example a
+       program's name, or in the Config.ws it names, for example its Description. Measured on both; the same letters
+       in a LIBRARY's .sws or Config.ws do no harm, so those are left alone. A JSON .sws is not touched.
+       sNote says in plain words what was saved, or what could not be - "" when nothing was needed. False when a file
+       needed it and could not be saved. bBackup keeps the old files; a copied workspace has its original instead. */
+    Function WorkspaceFilesToUtf8 String sSwsFile Boolean bBackup String ByRef sNote Returns Boolean
+        String[] asFiles
+        String sBackup
+        Integer iFile iFormat iResult
+        Boolean bAllOk
+
+        Move "" to sNote
+        Get SwsFormatOf sSwsFile to iFormat
+        If (iFormat <> eSwsIni) ;
+            Function_Return True
+        Move True to bAllOk
+        Move sSwsFile to asFiles[0]
+        Get WorkspaceConfigFile sSwsFile to asFiles[1]
+        For iFile from 0 to 1
+            Move (TextFileToUtf8(asFiles[iFile], bBackup, &sBackup)) to iResult
+            If (iResult <> 0) Begin
+                If (sNote <> "") ;
+                    Move (sNote + " ") to sNote
+                If (iResult = 1) Begin
+                    Move (sNote + asFiles[iFile] + " had letters in the older Windows encoding, which make df-cli crash, so it was saved as UTF-8 first.") to sNote
+                    If (sBackup <> "") ;
+                        Move (sNote + " The old file is kept as " + sBackup + ".") to sNote
+                End
+                Else Begin
+                    Move False to bAllOk
+                    Move (sNote + asFiles[iFile] + " has letters in the older Windows encoding, which make df-cli crash, and it could not be saved as UTF-8: " + rfWriteFailureReason(asFiles[iFile]) + ".") to sNote
+                End
+            End
+        Loop
+        Function_Return bAllOk
     End_Function
 
     /* The workspace HOME, from the .ws [Workspace] Home key.
