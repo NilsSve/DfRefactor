@@ -1,0 +1,394 @@
+﻿//****************************************************************************
+// $Module type: Class Package
+// $Module name: cFindInFiles
+// $Author     : Nils Svedmyr, RDC Tools International, <mailto:support@rdctools.com>
+// Web-site    : http://www.rdctools.com
+// Created     : 2027-01-02
+//
+// Description : Searches a list of source files for a text: the search behind the editor's Find in
+//               Files. No window, no application object - the dialog (FindInFilesFT.dg) says which
+//               files, and runs the search in short turns so that it can be stopped.
+//
+// This code is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+// without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+//****************************************************************************
+Use RefactorFileIO.pkg
+Use cEncodingHelpers.pkg         // _rfReadFileBytes / rfReadEncodedFileAsStringArray
+Use DFSourceReader.pkg           // srScanSourceFile / srScanSourceLine - where the comments are
+
+#IFNDEF get_FIF_GetTickCount
+External_Function FIF_GetTickCount "GetTickCount" kernel32.dll Returns DWord
+#ENDIF
+
+// The file types searched unless the user writes others.
+Define CS_FindInFilesMasks for "*.pkg;*.src;*.vw;*.dg;*.sl;*.rv;*.dd;*.inc;*.bp;*.wo;*.mn;*.mnu;*.cl;*.nui;*.utl;*.h;*.mac"
+
+Struct tFindInFilesOptions
+    String  sText
+    Boolean bMatchCase
+    Boolean bWholeWord
+    Boolean bSkipComments
+End_Struct
+
+// One line that holds the text.
+Struct tFindInFilesHit
+    String  sFile        // full path
+    Integer iLine        // 1-based
+    String  sLine        // the line, tabs as spaces and trimmed
+End_Struct
+
+Class cFindInFiles is a cObject
+
+    Procedure Construct_Object
+        Forward Send Construct_Object
+        Property tFindInFilesOptions pOptions
+        Property String[] pasFiles                  // the files to search, full paths
+        Property Integer  piNextFile 0              // index of the next one
+        Property tFindInFilesHit[] paHits
+        Property Integer  piFilesWithHits 0
+        Property Boolean  pbStopped False           // StopSearch was sent before the end
+        // The search ends at this many lines: a list longer than that helps nobody.
+        Property Integer  piMaxHits 5000
+        Property Boolean  pbLimitReached False
+        // The file open in the editor with changes that are not saved: its lines are searched as they
+        // are there, not as they are on the disk.
+        Property String   psLiveFile ""
+        Property String[] pasLiveLines
+    End_Procedure
+
+    // Does sName match sMask, where "*" is any text and "?" one character? Case-insensitive.
+    Function MatchesMask String sName String sMask Returns Boolean
+        String sFirst
+        Integer iPos iLen
+        Boolean bOk
+
+        If (sMask = "") ;
+            Function_Return (sName = "")
+        Move (Left(sMask, 1)) to sFirst
+        If (sFirst = "*") Begin
+            Move (Mid(sMask, (Length(sMask) - 1), 2)) to sMask
+            If (sMask = "") ;
+                Function_Return True
+            Move (Length(sName)) to iLen
+            For iPos from 1 to iLen
+                Get MatchesMask (Mid(sName, (iLen - iPos + 1), iPos)) sMask to bOk
+                If (bOk = True) ;
+                    Function_Return True
+            Loop
+            Function_Return False
+        End
+        If (sName = "") ;
+            Function_Return False
+        If (sFirst <> "?" and Lowercase(sFirst) <> Lowercase(Left(sName, 1))) ;
+            Function_Return False
+        Get MatchesMask (Mid(sName, (Length(sName) - 1), 2)) (Mid(sMask, (Length(sMask) - 1), 2)) to bOk
+        Function_Return bOk
+    End_Function
+
+    // What the user wrote under File types, as masks: separated by ";", "," or a space, and "pkg" or
+    // ".pkg" taken as "*.pkg". Nothing written is the standard list.
+    Function MasksFromText String sText Returns String[]
+        String[] asParts asMasks
+        String sPart
+        Integer iPart
+
+        Move (Replaces(",", sText, ";")) to sText
+        Move (Replaces(" ", sText, ";")) to sText
+        If (Trim(Replaces(";", sText, "")) = "") ;
+            Move CS_FindInFilesMasks to sText
+        Move (StrSplitToArray(sText, ";")) to asParts
+        For iPart from 0 to (SizeOfArray(asParts) - 1)
+            Move (Trim(asParts[iPart])) to sPart
+            If (sPart <> "") Begin
+                If (Pos(".", sPart) = 0 and Pos("*", sPart) = 0 and Pos("?", sPart) = 0) ;
+                    Move ("*." + sPart) to sPart
+                Else If (Left(sPart, 1) = ".") ;
+                    Move ("*" + sPart) to sPart
+                Move sPart to asMasks[SizeOfArray(asMasks)]
+            End
+        Loop
+        Function_Return asMasks
+    End_Function
+
+    // The files in asFolders that match one of asMasks, each once, added to asFiles. bRecursive walks into
+    // the folders' own folders. asSeen holds the lowercase paths already added.
+    Procedure AddFiles String[] asFolders Boolean bRecursive String[] asMasks String[] ByRef asFiles
+        tRFSearchResult[] aFound
+        String[] asSeen asNew
+        String sFolder sPath sLeaf
+        Integer iFolder iFile iMask iAt
+        Boolean bMatch
+
+        For iFolder from 0 to (SizeOfArray(asFolders) - 1)
+            Move (Trim(asFolders[iFolder])) to sFolder
+            If (sFolder <> "" and Right(sFolder, 1) <> "\") ;
+                Move (sFolder + "\") to sFolder
+            If (sFolder <> "") Begin
+                If (rfDirectoryExists(sFolder)) Begin
+                    If (bRecursive = True) ;
+                        Move (rfFileSearchRecursive((sFolder + "*.*"), DIRMODE_FILES_ONLY, False)) to aFound
+                    Else ;
+                        Move (rfFileSearch((sFolder + "*.*"), DIRMODE_FILES_ONLY, False)) to aFound
+                    For iFile from 0 to (SizeOfArray(aFound) - 1)
+                        // The recursive search answers full paths, the flat one names without the folder.
+                        Move aFound[iFile].sFilename to sPath
+                        If (Pos("\", sPath) = 0) ;
+                            Move (sFolder + sPath) to sPath
+                        Move (Mid(sPath, (Length(sPath) - RightPos("\", sPath)), (RightPos("\", sPath) + 1))) to sLeaf
+                        Move False to bMatch
+                        For iMask from 0 to (SizeOfArray(asMasks) - 1)
+                            If (bMatch = False) ;
+                                Get MatchesMask sLeaf asMasks[iMask] to bMatch
+                        Loop
+                        If (bMatch = True) ;
+                            Move sPath to asNew[SizeOfArray(asNew)]
+                    Loop
+                End
+            End
+        Loop
+
+        // Once each: a folder can be given twice, or under another spelling of its case.
+        For iFile from 0 to (SizeOfArray(asFiles) - 1)
+            Move (Lowercase(asFiles[iFile])) to asSeen[iFile]
+        Loop
+        Move (SortArray(asSeen)) to asSeen
+        Move (SortArray(asNew, Desktop, RefFunc(DFSTRICMP))) to asNew
+        For iFile from 0 to (SizeOfArray(asNew) - 1)
+            Move (Lowercase(asNew[iFile])) to sPath
+            Move True to bMatch
+            If (iFile > 0) ;
+                Move (sPath <> Lowercase(asNew[iFile - 1])) to bMatch
+            If (bMatch = True) Begin
+                Move (BinarySearchArray(sPath, asSeen)) to iAt
+                If (iAt = -1) ;
+                    Move asNew[iFile] to asFiles[SizeOfArray(asFiles)]
+            End
+        Loop
+    End_Procedure
+
+    // The folders of asAll that are not one of asOutside, nor inside one.
+    Function FoldersOutside String[] asAll String[] asOutside Returns String[]
+        String[] asOut
+        Integer iFolder iLib
+        Boolean bInside
+
+        For iFolder from 0 to (SizeOfArray(asAll) - 1)
+            Move False to bInside
+            For iLib from 0 to (SizeOfArray(asOutside) - 1)
+                If (bInside = False and Trim(asOutside[iLib]) <> "") ;
+                    Move (rfIsPathUnderFolder((asAll[iFolder] + "\."), asOutside[iLib])) to bInside
+            Loop
+            If (bInside = False) ;
+                Move asAll[iFolder] to asOut[SizeOfArray(asOut)]
+        Loop
+        Function_Return asOut
+    End_Function
+
+    // Can sChar be part of a DataFlex name? Every letter outside A-Z counts as one.
+    { Visibility=Private }
+    Function _IsNameChar String sChar Returns Boolean
+        If (sChar = "") ;
+            Function_Return False
+        If (Ascii(sChar) > 127 or Ascii(sChar) < 0) ;
+            Function_Return True
+        Function_Return ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" contains Uppercase(sChar))
+    End_Function
+
+    // The first place from iFrom on where sFind stands in sLine, or 0. Both are already in capitals when the
+    // case does not matter. bWholeWord wants no name character just before or after it.
+    Function MatchPosition String sLine String sFind Integer iFrom Boolean bWholeWord Returns Integer
+        Integer iPos iLen
+        Boolean bBefore bAfter
+
+        Move (Length(sFind)) to iLen
+        If (iLen = 0) ;
+            Function_Return 0
+        Move (Pos(sFind, sLine, iFrom)) to iPos
+        While (iPos > 0)
+            If (bWholeWord = False) ;
+                Function_Return iPos
+            Move False to bBefore
+            If (iPos > 1) ;
+                Move (_IsNameChar(Self, Mid(sLine, 1, (iPos - 1))) and _IsNameChar(Self, Left(sFind, 1))) to bBefore
+            Move (_IsNameChar(Self, Mid(sLine, 1, (iPos + iLen))) and _IsNameChar(Self, Right(sFind, 1))) to bAfter
+            If (bBefore = False and bAfter = False) ;
+                Function_Return iPos
+            Move (Pos(sFind, sLine, (iPos + 1))) to iPos
+        Loop
+        Function_Return 0
+    End_Function
+
+    // Is position iPos of sLine in a comment? Info is the line's own, from srScanSourceFile.
+    Function IsInComment String sLine Integer iPos tLineInfo Info Returns Boolean
+        tLineScan Scan
+        String sOpenIn
+
+        Move Info.sOpenIn to sOpenIn
+        If (Info.bBlockOpenIn) ;
+            Move "/*" to sOpenIn
+        Move (srScanSourceLine(sLine, sOpenIn, False)) to Scan
+        If (Info.bBlockOpenIn and (Scan.iBlockEndAt = 0 or iPos <= (Scan.iBlockEndAt + 1))) ;
+            Function_Return True
+        If (Scan.iCommentAt > 0 and iPos >= Scan.iCommentAt) ;
+            Function_Return True
+        If (Scan.iBlockStartAt > 0 and iPos >= Scan.iBlockStartAt) ;
+            Function_Return (Scan.iBlockEndAt < Scan.iBlockStartAt or iPos <= (Scan.iBlockEndAt + 1))
+        Function_Return False
+    End_Function
+
+    // The lines of one file that hold the text, added to aHits - one row for a line, however often the text
+    // stands on it. Returns how many were added; stops when aHits holds piMaxHits.
+    Function AddHitsInLines String[] ByRef asLines String sFile tFindInFilesOptions Options tFindInFilesHit[] ByRef aHits Returns Integer
+        tLineInfo[] aInfo
+        String sFind sLine
+        Integer iLine iLast iPos iAdded iAt iMaxHits
+        Boolean bScanned
+
+        Move Options.sText to sFind
+        If (Options.bMatchCase = False) ;
+            Move (Uppercase(sFind)) to sFind
+        Get piMaxHits to iMaxHits
+        Move False to bScanned
+        Move (SizeOfArray(asLines) - 1) to iLast
+        For iLine from 0 to iLast
+            Move asLines[iLine] to sLine
+            If (Options.bMatchCase = False) ;
+                Move (Uppercase(sLine)) to sLine
+            Get MatchPosition sLine sFind 1 Options.bWholeWord to iPos
+            If (iPos > 0 and Options.bSkipComments = True) Begin
+                If (bScanned = False) Begin
+                    Move (srScanSourceFile(&asLines)) to aInfo
+                    Move True to bScanned
+                End
+                While (iPos > 0 and IsInComment(Self, asLines[iLine], iPos, aInfo[iLine]))
+                    Get MatchPosition sLine sFind (iPos + 1) Options.bWholeWord to iPos
+                Loop
+            End
+            If (iPos > 0) Begin
+                Move (SizeOfArray(aHits)) to iAt
+                If (iAt >= iMaxHits) Begin
+                    Set pbLimitReached to True
+                    Function_Return iAdded
+                End
+                Move sFile to aHits[iAt].sFile
+                Move (iLine + 1) to aHits[iAt].iLine
+                Move (Trim(Replaces(Character(9), asLines[iLine], " "))) to aHits[iAt].sLine
+                Increment iAdded
+            End
+        Loop
+        Function_Return iAdded
+    End_Function
+
+    // Can the file hold the text at all? Asked of the whole file in one go, before it is split into lines:
+    // most files do not hold it, and this is many times quicker.
+    { Visibility=Private }
+    Function _FileMayHoldText String sFile tFindInFilesOptions Options Returns Boolean
+        UChar[] ucaFile
+        String sText
+        Integer iSize iRead iStart
+        Boolean bHasBom bOk
+
+        Get _rfReadFileBytes sFile 0 (&ucaFile) (&iSize) (&iRead) (&bHasBom) (&iStart) to bOk
+        If (bOk = False) ;
+            Function_Return False
+        If (bHasBom = True) ;
+            Move (rfUtf8BytesRangeToString(&ucaFile, iStart, (iRead - iStart))) to sText
+        Else ;
+            Move (rfOemBytesRangeToString(&ucaFile, iStart, (iRead - iStart))) to sText
+        If (Options.bMatchCase = True) ;
+            Function_Return (Pos(Options.sText, sText) > 0)
+        Function_Return (Pos(Uppercase(Options.sText), Uppercase(sText)) > 0)
+    End_Function
+
+    Procedure StartSearch tFindInFilesOptions Options String[] asFiles
+        tFindInFilesHit[] aNone
+        Set pOptions to Options
+        Set pasFiles to asFiles
+        Set piNextFile to 0
+        Set paHits to aNone
+        Set piFilesWithHits to 0
+        Set pbStopped to False
+        Set pbLimitReached to False
+    End_Procedure
+
+    // Searches the next files for about iMilliseconds, at least one file. True while files are left.
+    Function SearchNextFiles Integer iMilliseconds Returns Boolean
+        tFindInFilesOptions Options
+        tFindInFilesHit[] aHits
+        String[] asFiles asLines
+        String sFile sLiveFile
+        Integer iNext iCount iAdded iWithHits
+        UBigInt ubStart
+        Boolean bMore bMayHold
+
+        Get pOptions to Options
+        Get pasFiles to asFiles
+        Get paHits to aHits
+        Get piNextFile to iNext
+        Get piFilesWithHits to iWithHits
+        Move (Lowercase(psLiveFile(Self))) to sLiveFile
+        Move (SizeOfArray(asFiles)) to iCount
+        Move (FIF_GetTickCount()) to ubStart
+        Move (iNext < iCount and Options.sText <> "") to bMore
+        While (bMore = True)
+            Move asFiles[iNext] to sFile
+            Move True to bMayHold
+            If (sLiveFile <> "" and Lowercase(sFile) = sLiveFile) ;
+                Get pasLiveLines to asLines
+            Else Begin
+                Get _FileMayHoldText sFile Options to bMayHold
+                If (bMayHold = True) ;
+                    Move (rfReadEncodedFileAsStringArray(sFile)) to asLines
+            End
+            If (bMayHold = True) Begin
+                Get AddHitsInLines (&asLines) sFile Options (&aHits) to iAdded
+                If (iAdded > 0) ;
+                    Increment iWithHits
+            End
+            Increment iNext
+            Move (iNext < iCount and pbLimitReached(Self) = False and (FIF_GetTickCount() - ubStart) < iMilliseconds) to bMore
+        Loop
+        Set piNextFile to iNext
+        Set paHits to aHits
+        Set piFilesWithHits to iWithHits
+        Function_Return (iNext < iCount and Options.sText <> "" and pbLimitReached(Self) = False)
+    End_Function
+
+    // Ends the search before the last file. What was found is kept.
+    Procedure StopSearch
+        Set pbStopped to True
+    End_Procedure
+
+    { Visibility=Private }
+    Function _Counted Integer iCount String sOne String sMany Returns String
+        If (iCount = 1) ;
+            Function_Return ("1" * sOne)
+        Function_Return (String(iCount) * sMany)
+    End_Function
+
+    // The result in words.
+    Function SummaryText Returns String
+        tFindInFilesOptions Options
+        tFindInFilesHit[] aHits
+        String[] asFiles
+        String sText
+        Integer iHits iNext iFiles
+
+        Get pOptions to Options
+        Get paHits to aHits
+        Get pasFiles to asFiles
+        Get piNextFile to iNext
+        Move (SizeOfArray(asFiles)) to iFiles
+        Move (SizeOfArray(aHits)) to iHits
+        If (iHits = 0) ;
+            Move ('No line with "' + Options.sText + '" was found.') to sText
+        Else ;
+            Move (_Counted(Self, iHits, "line", "lines") * "with" * '"' + Options.sText + '" in' * _Counted(Self, piFilesWithHits(Self), "file", "files") + ".") to sText
+        If (pbLimitReached(Self) = True) ;
+            Function_Return (sText * "The search ended there, because the list is full. Search for a longer text to see every line.")
+        If (pbStopped(Self) = True) ;
+            Function_Return (sText * "You stopped the search after" * String(iNext) * "of" * _Counted(Self, iFiles, "file", "files") + ".")
+        Function_Return (sText * _Counted(Self, iFiles, "file was", "files were") * "searched.")
+    End_Function
+
+End_Class
