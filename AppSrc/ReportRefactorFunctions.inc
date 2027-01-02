@@ -1321,7 +1321,8 @@
     { Description = """
         Reports only. Makes no changes to the source code.
         Shows which procedures and functions no unit test calls, and which of them to test first. It compares the methods in the selected files with a coverage file that a DFUnit test program writes when it runs with --coverage, for example: UnitTests64.exe -c --coverage UnitTests.coverage.txt (the test program needs the line Define DFUNIT_ENABLE_COVERAGE for 1 before Use DFUnit.pkg).
-        The report starts with a summary: how much of the logic code (packages, data dictionaries, business processes) a test calls, and the 20 methods without a test that carry the most risk - the most decisions (If, Case, loops), the most lines and the most callers - each with a test stub to paste into a test fixture. Views and dialogs, which are hard to test with DFUnit, and very short methods are only counted.
+        A workspace without unit tests has no test coverage to report. To add unit tests, use DFUnitTestBuilder, a free program: https://github.com/NilsSve/DFUnitTestBuilder
+        The report ends with a summary: how much of the logic code (packages, data dictionaries, business processes) a test calls, and the 20 methods without a test that carry the most risk - the most decisions (If, Case, loops), the most lines and the most callers - each with a test stub to paste into a test fixture. Views and dialogs, which are hard to test with DFUnit, and very short methods are only counted.
         Every *.coverage.txt file in the workspace's Programs folder is read, so the files of several test programs count together. The files of the tests themselves are skipped. A method is matched by its name, so two classes with a method of the same name count as one.
         The results are written to a log file; open it with Tools > Logs > Other Log Files.
         { MethodType = eReportFunctionAll }
@@ -1336,7 +1337,7 @@
         String[] asCode asCalled asLines asRefLines asStub
         Integer iCh iFile iFileLast iN iTestFiles iItem iSub iLast iTop
         Integer iLogic iLogicCalled iUI iUICalled iUIFiles iTrivial iFileMethods iFileCalled
-        Boolean bPanel bCancel
+        Boolean bPanel bCancel bTests
 
         // The workspace being refactored: the target when one is selected, else DFRefactor's own.
         Get pTargetWS of ghoApplication to WS
@@ -1370,6 +1371,14 @@
             Writeln channel iCh ""
         End
         If (SizeOfArray(aFound) = 0) Begin
+            Get _CoverageHasTestProgram (&asFiles) WS.sHome WS.sAppSrc to bTests
+            If (bTests = False) Begin
+                Writeln channel iCh "This workspace has no unit tests yet, so there is no test coverage to report."
+                Writeln channel iCh ("To add unit tests, use DFUnitTestBuilder, a free program: " + CS_DFUnitTestBuilderUrl)
+                Send AddRunNote "TestCoverageReport" ("This workspace has no unit tests yet. To add them, use DFUnitTestBuilder: " + CS_DFUnitTestBuilderUrl)
+                Send _ReportFinish iCh sLogFile 0 False False " method(s) worth a test that no test calls."
+                Function_Return 0
+            End
             Writeln channel iCh ("No coverage file (*.coverage.txt) was found in " + sPrograms + ". To write one:")
             Writeln channel iCh "  1. In the test program, before Use DFUnit.pkg:  Define DFUNIT_ENABLE_COVERAGE for 1"
             Writeln channel iCh "  2. Compile it, and run it from the Programs folder:  UnitTests64.exe -c --coverage UnitTests.coverage.txt"
@@ -1485,7 +1494,7 @@
         If (iTop > 0) Begin
             Writeln channel iCh ("TEST STUBS for the " + String(iTop) + " methods in the summary below. Paste each into a test fixture (an Object ... is a cTestFixture),")
             Writeln channel iCh "fill in the TODOs, and run the test program with --coverage again."
-            Writeln channel iCh "The function WriteUnitTestStubs writes them as test fixture files instead, one per source file, ready to fill in."
+            Writeln channel iCh ("DFUnitTestBuilder, a free program, writes them as test files instead: " + CS_DFUnitTestBuilderUrl)
             Writeln channel iCh ""
             For iItem from 0 to (iTop - 1)
                 Get _CoverageShownPath aRisk[iItem].sFile sHome to sShown
@@ -1533,172 +1542,4 @@
         Writeln channel iCh ""
         Send _ReportFinish iCh sLogFile (iLogic - iLogicCalled) bCancel bPanel " method(s) worth a test that no test calls."
         Function_Return (iLogic - iLogicCalled)
-    End_Function
-
-    /* WriteUnitTestStubs (Nils 2026-12-06: "Make a more generalized tool to interpret the report and write unit
-       tests for any loaded workspace") - TestCoverageReport's riskiest untested methods, written as test fixture
-       files instead of a list: one file per source file (_CoverageFixtureFile), each an Object ... is a
-       cTestFixture with a stub per method, ready to fill in. The ranking is the report's (_CoverageScanFile,
-       _CoverageCountCallers, _CoverageCompareRisk), so the two always agree.
-       Writes NOTHING into the source folders: every run gets a folder of its own under
-       <home>\DFRefactor_Backup\TestStubs\<date_time>\, so a file filled in after an earlier run is never
-       overwritten. The developer copies the files wanted to the test folder and Uses them. */
-    { Published = True }
-    { Description = """
-        Writes unit test stubs for the methods that no test calls. Makes no changes to the source code.
-        It ranks the methods as the TestCoverageReport does - the most decisions (If, Case, loops), the most lines and the most callers first - and writes a DFUnit test fixture file for each source file that has one of them: an Object ... is a cTestFixture with a test procedure for each method, which calls it and checks the result. Each stub has TODO lines to fill in.
-        The files are written to a new folder for every run, under DFRefactor_Backup\TestStubs in the workspace, so nothing in the source folders changes and a file filled in after an earlier run is never overwritten. Copy the files you want to the folder of the other test files, and add a Use line for each to the test program.
-        It needs the coverage file that a DFUnit test program writes when it runs with --coverage, as the TestCoverageReport does.
-        The parameter sets how many of the riskiest methods get a stub.
-        { MethodType = eReportFunctionAll }
-        { FnGroup = Cleanup }
-        { EnumList = 20,50,100,All }
-        { InitialValue = 20 }
-        { ParamHelp = How many methods get a test stub, riskiest first. }
-        { SummaryText = Write unit test stubs for the methods to test first }
-        """ }
-    Function WriteUnitTestStubs String[] ByRef asFiles String sParameter Returns Integer
-        tWorkspacePaths WS
-        tRFSearchResult[] aFound
-        tCoverageMethod[] aMethods aRisk aFileMethods aNone
-        String sHomePath sLogFile sFilePath sHome sShown sFixture sFolder sStubFile sStamp sWritten
-        String[] asCode asCalled asRefLines asOut asDone asExisting
-        String sNote
-        Integer iCh iChStub iFile iFileLast iN iItem iSub iLast iTop iWritten iFiles iSuffix iPos
-        Boolean bPanel bCancel bOk
-        DateTime dtNow
-
-        // The workspace being refactored: the target when one is selected, else DFRefactor's own.
-        Get pTargetWS of ghoApplication to WS
-        If (WS.sHome = "") Begin
-            Get pOrgWS of ghoApplication to WS
-        End
-        Move (vFolderFormat(WS.sHome)) to sHome
-        Get _CoverageCalledNames WS.sPrograms (&aFound) to asCalled
-
-        Get psHomeTarget of ghoApplication to sHomePath
-        Move (vFolderFormat(sHomePath) + CS_BackupFolder + CS_DirSeparator + CS_TestStubsLogFile) to sLogFile
-        Get rfOpenOutput sLogFile to iCh
-        If (iCh < 0) Begin
-            Function_Return 0
-        End
-        Writeln channel iCh "Unit test stubs for the methods no test calls  (no changes made to the source code)."
-        Writeln channel iCh ""
-        If (SizeOfArray(aFound) = 0) Begin
-            Writeln channel iCh ("No coverage file (*.coverage.txt) was found in " + WS.sPrograms + ", so it is not known which methods a test calls. To write one:")
-            Writeln channel iCh "  1. In the test program, before Use DFUnit.pkg:  Define DFUNIT_ENABLE_COVERAGE for 1"
-            Writeln channel iCh "  2. Compile it, and run it from the Programs folder:  UnitTests64.exe -c --coverage UnitTests.coverage.txt"
-            Writeln channel iCh "  3. Run this function again."
-            Send AddRunNote "WriteUnitTestStubs" ("No coverage file (*.coverage.txt) in " + WS.sPrograms + ": run the DFUnit test program with --coverage first (see the function's description).")
-            Send _ReportFinish iCh sLogFile 0 False False " test stub(s) written."
-            Function_Return 0
-        End
-
-        // Pass 1: every selected file's methods; pass 2: their callers. The same as TestCoverageReport.
-        Move (SizeOfArray(asFiles)) to iFileLast
-        Decrement iFileLast
-        Get _ReportPanelStart iFileLast to bPanel
-        For iFile from 0 to iFileLast
-            Move asFiles[iFile] to sFilePath
-            Send _ReportPanelFile bPanel "Test stubs - File No:" "Measuring the methods:" sFilePath iFile iFileLast
-            Move (rfReadEncodedFileAsStringArray(sFilePath)) to asCode
-            Get _CoverageScanFile (&asCode) sFilePath (&asCalled) (&aMethods) (&asRefLines) to iN
-            // Mid-run cancel: poll the safe accessor (NEVER Cancel_Check - it consumes the signal).
-            Get pbUserCancelRequested of ghoEngine to bCancel
-            If (bCancel = True) ;
-                Move iFileLast to iFile
-        Loop
-        If (bCancel = True) Begin
-            Send _ReportFinish iCh sLogFile 0 bCancel bPanel " test stub(s) written."
-            Function_Return 0
-        End
-        Send _CoverageCountCallers (&aMethods) (&asRefLines)
-        Move (SizeOfArray(aMethods) - 1) to iLast
-        For iItem from 0 to iLast
-            If (aMethods[iItem].eGroup = CG_Logic and aMethods[iItem].bCalled = False) Begin
-                Move aMethods[iItem] to aRisk[SizeOfArray(aRisk)]
-            End
-        Loop
-        Move (SortArray(aRisk, Self, (RefFunc(_CoverageCompareRisk)))) to aRisk
-        Get _CoverageStubCount sParameter to iTop
-        If (iTop > SizeOfArray(aRisk)) Begin
-            Move (SizeOfArray(aRisk)) to iTop
-        End
-        If (iTop = 0) Begin
-            Writeln channel iCh "Every method worth a test is called by a test - there is nothing to write a stub for."
-            Send _ReportFinish iCh sLogFile 0 False bPanel " test stub(s) written."
-            Function_Return 0
-        End
-
-        // A folder of its own for this run
-        Move (CurrentDateTime()) to dtNow
-        Move (String(DateGetYear(dtNow)) + "-" + Right(("0" + String(DateGetMonth(dtNow))), 2) + "-" + Right(("0" + String(DateGetDay(dtNow))), 2)) to sWritten
-        Move (sWritten + "_" + Right(("0" + String(DateGetHour(dtNow))), 2) + Right(("0" + String(DateGetMinute(dtNow))), 2) + Right(("0" + String(DateGetSecond(dtNow))), 2)) to sStamp
-        Move (vFolderFormat(sHomePath) + CS_BackupFolder + CS_DirSeparator + CS_TestStubsFolder + CS_DirSeparator + sStamp + CS_DirSeparator) to sFolder
-        Move (rfDirectoryCreateEx(sFolder, False)) to bOk
-        If (bOk = False) Begin
-            Writeln channel iCh ("The folder " + sFolder + " could not be created, so no stubs were written.")
-            Send _ReportFinish iCh sLogFile 0 False bPanel " test stub(s) written."
-            Function_Return 0
-        End
-
-        // The names of the selected files: a stub file must not take the name of a test file the workspace has, or
-        // copying it to the test folder would overwrite that one (Nils's first run 12-06: oShadowedPackageFiles-Tests.pkg).
-        For iItem from 0 to iFileLast
-            Move (RightPos("\", asFiles[iItem])) to iPos
-            Move (Lowercase(Mid(asFiles[iItem], Length(asFiles[iItem]), (iPos + 1)))) to asExisting[SizeOfArray(asExisting)]
-        Loop
-        Move (SortArray(asExisting)) to asExisting
-
-        // One file per source file, the files in the order of their riskiest method
-        Writeln channel iCh ("The " + String(iTop) + " riskiest methods that no test calls, in " + sFolder + ":")
-        Move 0 to iWritten
-        Move 0 to iFiles
-        For iItem from 0 to (iTop - 1)
-            If ((SearchArray(aRisk[iItem].sFile, asDone)) = -1) Begin
-                Move aRisk[iItem].sFile to asDone[SizeOfArray(asDone)]
-                Move aNone to aFileMethods
-                For iSub from iItem to (iTop - 1)
-                    If (aRisk[iSub].sFile = aRisk[iItem].sFile) Begin
-                        Move aRisk[iSub] to aFileMethods[SizeOfArray(aFileMethods)]
-                    End
-                Loop
-                Get _CoverageShownPath aRisk[iItem].sFile sHome to sShown
-                Get _CoverageFixtureName aRisk[iItem].sFile to sFixture
-                Move "" to sNote
-                If ((BinarySearchArray(Lowercase(sFixture), asExisting)) <> -1) Begin
-                    Move ("   (" + sFixture + " exists: add these stubs to it, or use this file beside it)") to sNote
-                    Move (Replaces("-Tests.pkg", sFixture, "-MoreTests.pkg")) to sFixture
-                End
-                // two source files of the same name (in two folders) get a number
-                Move sFixture to sStubFile
-                Move 1 to iSuffix
-                While (vFilePathExists(sFolder + sStubFile))
-                    Increment iSuffix
-                    Move (Left(sFixture, (Length(sFixture) - 4)) + String(iSuffix) + ".pkg") to sStubFile
-                Loop
-                Get _CoverageFixtureFile aRisk[iItem].sFile sStubFile sShown aFileMethods sWritten to asOut
-                Move (sFolder + sStubFile) to sStubFile
-                Get rfOpenOutput sStubFile to iChStub
-                If (iChStub >= 0) Begin
-                    For iSub from 0 to (SizeOfArray(asOut) - 1)
-                        Writeln channel iChStub asOut[iSub]
-                    Loop
-                    Send rfCloseOutput iChStub
-                    Add (SizeOfArray(aFileMethods)) to iWritten
-                    Increment iFiles
-                    Writeln channel iCh ("  " + Pad(Mid(sStubFile, Length(sStubFile), (Length(sFolder) + 1)), 40) + Right(("    " + String(SizeOfArray(aFileMethods))), 4) + " stub(s), for " + sShown + sNote)
-                End
-                Else Begin
-                    Writeln channel iCh ("  " + sStubFile + " could not be written.")
-                End
-            End
-        Loop
-        Writeln channel iCh ""
-        Writeln channel iCh ("To use them: copy a file to the folder of the other test files, add a Use line for it to the test program, fill in")
-        Writeln channel iCh "the TODOs, compile, and run the test program with --coverage again. A stub not worth a test can be deleted."
-        Writeln channel iCh ""
-        Send AddRunNote "WriteUnitTestStubs" (String(iWritten) + " test stub(s) in " + String(iFiles) + " file(s), written to " + sFolder)
-        Send _ReportFinish iCh sLogFile iWritten False bPanel " test stub(s) written."
-        Function_Return iWritten
     End_Function
